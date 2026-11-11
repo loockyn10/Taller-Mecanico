@@ -127,11 +127,18 @@ anticipos.post('/anticipos', requirePerm('cobros.registrar'), async (c) => {
     if (o.cliente_id !== d.cliente_id) throw badRequest('La orden de trabajo pertenece a otro cliente');
     if (o.estado === 'cancelada') throw conflict('La orden de trabajo está cancelada');
   }
+  // Un presupuesto creado desde una OT existente pertenece a esa orden: su anticipo queda también vinculado a la OT, así se ve y se descuenta
+  // en ella (pago del cliente, saldo, comprobante) como cualquier anticipo de la orden, sin duplicar nada.
+  let ordenId = d.orden_id ?? null;
   if (d.presupuesto_id) {
-    const p = await first<{ cliente_id: string; estado: string }>(c.env.DB, 'SELECT cliente_id, estado FROM presupuestos WHERE taller_id = ? AND id = ?', s.tallerId, d.presupuesto_id);
+    const p = await first<{ cliente_id: string; estado: string; orden_id: string | null }>(c.env.DB, 'SELECT cliente_id, estado, orden_id FROM presupuestos WHERE taller_id = ? AND id = ?', s.tallerId, d.presupuesto_id);
     if (!p) throw badRequest('Presupuesto inexistente');
     if (p.cliente_id !== d.cliente_id) throw badRequest('El presupuesto pertenece a otro cliente');
     if (['rechazado', 'anulado'].includes(p.estado)) throw conflict('El presupuesto está rechazado o anulado');
+    if (p.orden_id && !ordenId) {
+      const o = await first<{ cliente_id: string; estado: string }>(c.env.DB, 'SELECT cliente_id, estado FROM ordenes WHERE taller_id = ? AND id = ?', s.tallerId, p.orden_id);
+      if (o && o.cliente_id === d.cliente_id && o.estado !== 'cancelada') ordenId = p.orden_id;
+    }
   }
   await validarMediosCobro(c.env.DB, s.tallerId, d.medios.map((m) => ({ medio: m.medio, importe: m.importe, referencia: m.referencia, cuentaId: m.cuenta_id, cheque: m.cheque })));
   const fecha = fechaComercial(s, d.fecha);
@@ -140,7 +147,7 @@ anticipos.post('/anticipos', requirePerm('cobros.registrar'), async (c) => {
   try {
     await c.env.DB.batch([
       ...sentenciasCobro(c.env.DB, s, {
-        id, clienteId: d.cliente_id, fecha, notas: d.notas ?? 'Anticipo de cliente', idemKey: d.idem_key, tipo: 'anticipo', ordenId: d.orden_id ?? null, presupuestoId: d.presupuesto_id ?? null,
+        id, clienteId: d.cliente_id, fecha, notas: d.notas ?? 'Anticipo de cliente', idemKey: d.idem_key, tipo: 'anticipo', ordenId, presupuestoId: d.presupuesto_id ?? null,
         medios: d.medios.map((m) => ({ medio: m.medio, importe: m.importe, referencia: m.referencia, cuentaId: m.cuenta_id ?? null, cheque: m.cheque ?? null })),
         aplicaciones: [],
       }),

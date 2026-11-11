@@ -17,6 +17,7 @@ import { all, auditar, first, uid, ahora } from '../lib/db';
 import { requireAny, requirePerm, tiene } from '../lib/auth';
 import { esAsignadaAMi } from './ordenes';
 import { nuevoToken, transiciones, urlSeguimiento } from '../lib/seguimiento';
+import { pagoPublico } from '../lib/pago-cliente';
 import { zonaDelTaller, fechaLocal } from '../lib/zona';
 import { ESTADOS_OT, type EstadoOT } from '../../shared/dominio';
 import { ESTADO_PUBLICO, MENSAJE_MAX, entregaEstimada, tituloTransicion } from '../../shared/seguimiento';
@@ -52,7 +53,7 @@ interface Enlace {
 
 /** Estado completo del seguimiento de una orden, a la medida de los permisos de quien pregunta. El enlace (token) sólo se entrega con `seguimiento.compartir` y si está activo. */
 async function estadoSeguimiento(db: D1Database, s: Sesion, o: OrdenSeg, origen: string) {
-  const [enlace, mensajes, trans, zona] = await Promise.all([
+  const [enlace, mensajes, trans, zona, pago] = await Promise.all([
     first<Enlace>(db, 'SELECT activo, token, mostrar_fecha_estimada, generacion, creado_at, token_generado_at, activado_at, desactivado_at FROM seguimiento_enlaces WHERE taller_id = ? AND orden_id = ?', s.tallerId, o.id),
     all<{ id: string; texto: string; creado_at: string; retirado_at: string | null; usuario: string | null; retirado_por: string | null }>(
       db,
@@ -65,6 +66,7 @@ async function estadoSeguimiento(db: D1Database, s: Sesion, o: OrdenSeg, origen:
     ),
     transiciones(db, s.tallerId, o.id),
     zonaDelTaller(db, s.tallerId),
+    pagoPublico(db, s.tallerId, o.id),
   ]);
   const activo = !!enlace?.activo;
   const compartir = tiene(s, 'seguimiento.compartir');
@@ -75,6 +77,8 @@ async function estadoSeguimiento(db: D1Database, s: Sesion, o: OrdenSeg, origen:
     // El enlace sólo se muestra mientras está activo y a quien puede compartirlo.
     url: enlace && activo && compartir ? urlSeguimiento(origen, enlace.token) : null,
     mostrar_fecha_estimada: enlace ? !!enlace.mostrar_fecha_estimada : true,
+    // Qué muestra hoy la sección de pago del portal (sin importes): el aviso de «lista para retirar» sólo promete lo que el cliente va a encontrar.
+    pago_portal: pago.situacion,
     generacion: enlace?.generacion ?? 0,
     activado_at: enlace?.activado_at ?? enlace?.creado_at ?? null,
     desactivado_at: enlace && !activo ? enlace.desactivado_at : null,

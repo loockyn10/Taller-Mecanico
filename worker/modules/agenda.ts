@@ -49,7 +49,7 @@ agenda.get('/', async (c) => {
   return c.json(await all(c.env.DB, `${SELECT} WHERE t.taller_id = ? AND t.fecha BETWEEN ? AND ? ORDER BY t.fecha, t.hora`, s.tallerId, desde, hasta));
 });
 
-/** Presupuestos aprobados que todavía no tienen turno ni OT. */
+/** Presupuestos aprobados que todavía no tienen turno ni OT (los creados desde una OT ya tienen su orden: no se agendan). */
 agenda.get('/pendientes', requirePerm('presupuestos.ver'), async (c) => {
   const s = c.get('sesion');
   const sinImportes = !tiene(s, 'presupuestos.valorizados.ver');
@@ -58,7 +58,7 @@ agenda.get('/pendientes', requirePerm('presupuestos.ver'), async (c) => {
       c.env.DB,
       `SELECT p.id, p.numero, p.total, p.cliente_id, p.vehiculo_id, c.nombre AS cliente, v.patente FROM presupuestos p
          JOIN clientes c ON c.taller_id = p.taller_id AND c.id = p.cliente_id JOIN vehiculos v ON v.taller_id = p.taller_id AND v.id = p.vehiculo_id
-        WHERE p.taller_id = ? AND p.estado = 'aprobado'
+        WHERE p.taller_id = ? AND p.estado = 'aprobado' AND p.orden_id IS NULL
           AND NOT EXISTS (SELECT 1 FROM turnos t WHERE t.taller_id = p.taller_id AND t.presupuesto_id = p.id AND t.estado NOT IN ('cancelado','ausente'))
         ORDER BY p.numero`,
       s.tallerId,

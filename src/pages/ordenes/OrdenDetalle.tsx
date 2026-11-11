@@ -1,17 +1,17 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { ArrowRight, ClipboardCheck, Pencil, Printer, Receipt, Wallet, X } from 'lucide-react';
+import { ArrowRight, ClipboardCheck, FilePlus2, Pencil, Printer, Receipt, Wallet, X } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { duracion, fecha, fechaHora, km, money, numero } from '@/lib/format';
 import { FotosOrden } from '@/components/Fotos';
 import { ImprimirOrden } from '@/components/ImprimirOrden';
-import { BotonWhatsAppOrden, SeguimientoCliente, useSeguimiento } from '@/components/SeguimientoCliente';
+import { AvisoListaParaRetirar, BotonWhatsAppOrden, SeguimientoCliente, useSeguimiento } from '@/components/SeguimientoCliente';
 import { PagoCliente } from '@/components/PagoCliente';
 import { ChecklistOrden } from '@/components/checklist/Checklist';
 import { Aviso, Boton, Campo, Cargando, Chip, Dato, Encabezado, ErrorCaja, Input, Modal, Pestanas, Select, Tarjeta, Textarea, useConfirmar, useToast } from '@/components/ui';
-import { EstadoCobroBadge, EstadoOTBadge } from '@/components/estados';
+import { EstadoCobroBadge, EstadoOTBadge, EstadoPresupuestoBadge } from '@/components/estados';
 import { EditorItems, itemsDesdeApi, itemsParaApi, ResumenTotales, type ItemUI, type ParamsUI } from '@/components/EditorItems';
 import { Cronometro, EquipoOrden, NotasTecnicas, Tareas } from '@/components/TrabajoMecanico';
 import { SelectorDeposito, useDepositos } from '@/components/SelectorDeposito';
@@ -157,6 +157,44 @@ function CambiarEstado({ orden, onCerrar, soloTaller }: { orden: any; onCerrar: 
         )}
       </div>
     </Modal>
+  );
+}
+
+/**
+ * Presupuestos vinculados a la OT: el que la originó (si nació de un presupuesto) y los creados desde ella. «Crear presupuesto» abre el formulario
+ * de siempre con el cliente responsable y el vehículo de ESTA orden; aprobar uno de esos presupuestos nunca crea otra OT.
+ */
+function PresupuestosVinculados({ orden, cerrada }: { orden: any; cerrada: boolean }) {
+  const nav = useNavigate();
+  const { puede } = useAuth();
+  const { data: lista = [], isLoading } = useQuery({ queryKey: ['presupuestos', { orden: orden.id }], queryFn: () => api.get<any[]>(`/presupuestos?orden_id=${orden.id}`) });
+  // Crear un presupuesto exige gestionarlos y ver importes (el servidor también lo verifica).
+  const crear = !cerrada && puede('presupuestos.gestionar') && puede('presupuestos.valorizados.ver');
+  if (!crear && !isLoading && !lista.length) return null;
+  return (
+    <Tarjeta
+      titulo="Presupuestos vinculados"
+      acciones={crear && <Boton tam="sm" icono={<FilePlus2 className="size-4" />} onClick={() => nav(`/presupuestos/nuevo?orden=${orden.id}`)}>Crear presupuesto</Boton>}
+    >
+      {isLoading ? <p className="text-sm text-tenue">Cargando…</p> : !lista.length ? (
+        <p className="text-sm text-tenue">Sin presupuestos. Si el cliente pide un presupuesto antes de autorizar la reparación, crealo desde acá: queda vinculado a esta OT.</p>
+      ) : (
+        <ul className="divide-y divide-borde text-sm">
+          {lista.map((p) => (
+            <li key={p.id} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 py-2">
+              <span className="min-w-0">
+                <Link className="font-medium text-marca-700" to={`/presupuestos/${p.id}`}>P-{numero(p.numero)}</Link>
+                <span className="text-tenue"> · {fecha(p.fecha)}{p.desde_orden ? '' : ' · originó la OT'}</span>
+              </span>
+              <span className="flex items-center gap-2">
+                {p.total !== undefined && <span className="tabular-nums">{money(p.total)}</span>}
+                <EstadoPresupuestoBadge estado={p.estado} vencido={p.vencido} desdeOrden={p.desde_orden} />
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Tarjeta>
   );
 }
 
@@ -309,6 +347,8 @@ export function OrdenDetalle() {
         }
       />
 
+      {o.estado === 'lista' && puede('ordenes.ver') && <div className="mb-5"><AvisoListaParaRetirar orden={o} /></div>}
+
       {/* Seguimiento del cliente: arriba, a la vista (antes estaba al final de la columna derecha y en pantallas angostas quedaba debajo de todo el detalle). */}
       <div className="mb-5">
         {puede('seguimiento.ver') ? <SeguimientoCliente orden={o} /> : <Aviso>El seguimiento del cliente no está disponible con tus permisos (hace falta «Consultar el seguimiento del cliente»).</Aviso>}
@@ -365,7 +405,10 @@ export function OrdenDetalle() {
                     <Campo label="Observaciones" className="sm:col-span-2"><Textarea value={cab.observaciones} onChange={(e) => setCab({ ...cab, observaciones: e.target.value })} rows={2} /></Campo>
                   </div>
                   <SelectorLista valor={lista} onCambio={setLista} items={items} onItems={setItems} nombreActual={o.lista_precio_nombre} />
-                  <EditorItems items={items} onItems={setItems} params={params} onParams={setParams} listaId={lista} vehiculoId={o.vehiculo_id} />
+                  <EditorItems
+                    items={items} onItems={setItems} params={params} onParams={setParams} listaId={lista} vehiculoId={o.vehiculo_id}
+                    altaArticulo={puede('catalogo.editar') ? { nota: 'Se crea sin stock y sin movimientos. El stock entra por compras o movimientos, y los repuestos de la OT se descuentan al pasarla a «Lista para entregar», como siempre.' } : undefined}
+                  />
                 </div>
               ) : (
                 <EditorItems items={items} onItems={setItems} params={params} onParams={setParams} soloLectura />
@@ -486,6 +529,7 @@ export function OrdenDetalle() {
               )}
             </dl>
           </Tarjeta>
+          {puede('presupuestos.ver') && <PresupuestosVinculados orden={o} cerrada={cerrada} />}
           {verDinero && o.cliente_codigo !== 0 && (anticiposOT.length > 0 || (puede('cobros.registrar') && !cerrada)) && (
             <Tarjeta titulo="Anticipos del cliente" subtitulo="Dinero entregado antes de la venta (no es una venta)" acciones={puede('cobros.registrar') && !cerrada && <Boton tam="sm" icono={<Wallet className="size-4" />} onClick={() => setAnticipo(true)}>Registrar anticipo</Boton>}>
               {anticiposOT.length === 0 ? <p className="text-sm text-tenue">Sin anticipos para esta orden.</p> : (

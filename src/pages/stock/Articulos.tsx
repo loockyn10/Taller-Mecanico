@@ -17,8 +17,11 @@ function useProveedores() {
   return useQuery({ queryKey: ['proveedores'], queryFn: () => api.get<any[]>('/proveedores'), staleTime: 60_000 });
 }
 
-/** `sinStock`: alta desde una compra; el stock entra por la recepción de la compra, no como stock inicial. */
-export function FormArticulo({ inicial, onCerrar, sinStock, nombreInicial }: { inicial?: any; onCerrar: (id?: string) => void; sinStock?: boolean; nombreInicial?: string }) {
+/**
+ * `sinStock`: alta rápida desde otra pantalla (una compra, una orden de trabajo): sin stock inicial ni movimientos; el stock entra por sus
+ * circuitos de siempre. `notaStock` explica dónde entra en ese contexto.
+ */
+export function FormArticulo({ inicial, onCerrar, sinStock, nombreInicial, notaStock }: { inicial?: any; onCerrar: (id?: string) => void; sinStock?: boolean; nombreInicial?: string; notaStock?: string }) {
   const qc = useQueryClient();
   const toast = useToast();
   const { data: cats = [] } = useCategoriasArticulo();
@@ -109,7 +112,7 @@ export function FormArticulo({ inicial, onCerrar, sinStock, nombreInicial }: { i
         <Campo label="Stock ideal (opcional)" hint="Hasta cuánto reponer. Vacío = el doble del mínimo"><Input type="number" min={0} step="any" value={f.stock_objetivo} onChange={(e) => set('stock_objetivo', e.target.value)} /></Campo>
         <Campo label="Ubicación"><Input value={f.ubicacion} onChange={(e) => set('ubicacion', e.target.value)} placeholder="Estante A2" /></Campo>
       </div>
-      {sinStock && <p className="mt-3 text-xs text-tenue">El stock no se carga acá: entra al registrar la compra.</p>}
+      {sinStock && <p className="mt-3 text-xs text-tenue">{notaStock ?? 'El stock no se carga acá: entra al registrar la compra.'}</p>}
       {inicial?.id && <p className="mt-3 text-xs text-tenue">El stock no se edita directamente: usá “Movimiento de stock” para entradas, salidas o ajustes.</p>}
     </Modal>
   );

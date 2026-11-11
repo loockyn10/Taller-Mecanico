@@ -40,7 +40,7 @@ export function Presupuestos() {
               { clave: 'c', titulo: 'Cliente', render: (p) => p.cliente, movil: 'titulo' },
               { clave: 'v', titulo: 'Vehículo', render: (p) => <span><span className="font-semibold tracking-wide">{p.patente}</span> <span className="text-tenue">{[p.marca, p.modelo].filter(Boolean).join(' ')}</span></span>, movil: 'subtitulo' },
               { clave: 'vh', titulo: 'Válido hasta', render: (p) => fecha(p.valido_hasta), movil: 'oculta' },
-              { clave: 'e', titulo: 'Estado', render: (p) => <EstadoPresupuestoBadge estado={p.estado} vencido={p.vencido} />, movil: 'meta' },
+              { clave: 'e', titulo: 'Estado', render: (p) => <EstadoPresupuestoBadge estado={p.estado} vencido={p.vencido} desdeOrden={p.desde_orden} />, movil: 'meta' },
               ...(puede('presupuestos.valorizados.ver') ? [{ clave: 't', titulo: 'Total', render: (p: any) => money(p.total), alinear: 'derecha' as const, movil: 'derecha' as const }] : []),
             ]}
           />

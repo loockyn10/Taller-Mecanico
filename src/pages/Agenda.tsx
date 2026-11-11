@@ -8,11 +8,38 @@ import { Aviso, Boton, BotonIcono, Campo, Cargando, cn, Encabezado, Input, Modal
 import { EstadoTurnoBadge } from '@/components/estados';
 import { SelectorCliente, SelectorVehiculo, useMecanicos, type ClienteMin } from '@/components/selectores';
 import { ESTADOS_TURNO, ESTADO_TURNO_LABEL } from '@shared/dominio';
+import { mensajeTurnoWhatsApp } from '@shared/mensaje-turno';
+import { useAuth } from '@/lib/auth';
+import { AccionesMensajeWhatsApp } from '@/components/MensajeWhatsApp';
 
 function lunesDe(iso: string) {
   const d = new Date(`${iso}T12:00:00`);
   const dia = (d.getDay() + 6) % 7;
   return sumarDias(iso, -dia);
+}
+
+/**
+ * WhatsApp del turno: mensaje armado con los datos guardados (fecha y hora locales tal como se cargaron, cliente, marca y modelo, motivos) y el nombre
+ * comercial del taller. Sin precios, notas internas ni datos personales. Abrir WhatsApp no envía nada ni marca el turno: la persona revisa y envía.
+ * «Copiar mensaje» copia el mismo texto (p. ej. para reenviarlo a mano al grupo de los mecánicos).
+ */
+function MensajeTurno({ turno }: { turno: any }) {
+  const { me } = useAuth();
+  const texto = mensajeTurnoWhatsApp({
+    fecha: turno.fecha,
+    hora: turno.hora,
+    cliente: turno.cliente,
+    vehiculo: [turno.marca, turno.modelo].filter(Boolean).join(' '),
+    motivo: turno.motivo,
+    taller: me?.taller.nombre,
+  });
+  return (
+    <div className="rounded-ctl border border-borde p-3">
+      <p className="mb-2 text-sm font-semibold">Mensaje del turno</p>
+      <AccionesMensajeWhatsApp telefono={turno.cliente_telefono} texto={texto} etiqueta="Enviar WhatsApp" tam="sm" />
+      <p className="mt-2 text-xs text-tenue">Usa los datos guardados del turno. Si cambiás algo, guardalo y volvé a abrirlo antes de enviar.</p>
+    </div>
+  );
 }
 
 function FormTurno({ inicial, onCerrar, extra }: { inicial: any; onCerrar: () => void; extra?: ReactNode }) {
@@ -55,6 +82,7 @@ function FormTurno({ inicial, onCerrar, extra }: { inicial: any; onCerrar: () =>
       <div className="space-y-4">
         {extra && <div className="flex flex-wrap gap-2 rounded-ctl bg-slate-50 p-2">{extra}</div>}
         {inicial.presupuesto_numero && <Aviso>Vinculado al presupuesto P-{numero(inicial.presupuesto_numero)}</Aviso>}
+        {inicial.id && <MensajeTurno turno={inicial} />}
         <SelectorCliente valor={cliente} onCambio={setCliente} />
         <SelectorVehiculo clienteId={cliente?.id ?? null} cliente={cliente} valor={f.vehiculo_id} onCambio={(v) => setF({ ...f, vehiculo_id: v })} />
         <div className="grid gap-3 sm:grid-cols-3">
@@ -65,7 +93,7 @@ function FormTurno({ inicial, onCerrar, extra }: { inicial: any; onCerrar: () =>
               {[30, 60, 90, 120, 180, 240, 480].map((m) => <option key={m} value={m}>{m < 60 ? `${m} min` : `${m / 60} h`}</option>)}
             </Select>
           </Campo>
-          <Campo label="Motivo" className="sm:col-span-2"><Input value={f.motivo} onChange={(e) => setF({ ...f, motivo: e.target.value })} placeholder="Ej.: service 10.000 km" /></Campo>
+          <Campo label="Motivo" className="sm:col-span-2" hint="Un trabajo por renglón"><Textarea rows={2} maxLength={300} value={f.motivo} onChange={(e) => setF({ ...f, motivo: e.target.value })} placeholder="Ej.: service 10.000 km" /></Campo>
           <Campo label="Mecánico">
             <Select value={f.mecanico_id} onChange={(e) => setF({ ...f, mecanico_id: e.target.value })}>
               <option value="">Sin asignar</option>

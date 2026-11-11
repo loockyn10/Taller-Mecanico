@@ -8,7 +8,9 @@ import { useAuth } from '@/lib/auth';
 import { fecha, fechaHora, whatsapp } from '@/lib/format';
 import { Aviso, Boton, Cargando, Check, ErrorCaja, Insignia, Input, Tarjeta, Textarea, useConfirmar, useToast, type Tono } from '@/components/ui';
 import { MENSAJE_MAX } from '@shared/seguimiento';
-import { mensajeOrdenWhatsApp } from '@shared/mensaje-ingreso';
+import { mensajeListoWhatsApp, mensajeOrdenWhatsApp, type PagoEnPortal } from '@shared/mensaje-ingreso';
+import { AccionesMensajeWhatsApp } from '@/components/MensajeWhatsApp';
+import { copiar } from '@/lib/portapapeles';
 
 const QrEnlace = lazy(() => import('@/components/QrEnlace'));
 
@@ -26,6 +28,8 @@ export interface EstadoSeguimiento {
   entrega: { fecha: string; vencida: boolean } | null;
   mensajes: Mensaje[];
   transiciones: Transicion[];
+  /** Qué muestra hoy la sección de pago del portal (sin importes). */
+  pago_portal?: string;
 }
 
 const TONO: Record<string, Tono> = { info: 'azul', trabajo: 'azul', espera: 'ambar', listo: 'verde', cerrado: 'verde', cancelado: 'rojo' };
@@ -47,14 +51,15 @@ interface OrdenWhatsApp {
 }
 
 /**
- * ÚNICA acción de WhatsApp de la orden: abre WhatsApp con el mensaje armado con los datos reales de la OT y el enlace de seguimiento. No envía nada solo.
- * El teléfono del cliente sólo llega si la persona puede consultar clientes; sin él, WhatsApp pide elegir el contacto. Sin enlace disponible
- * (seguimiento desactivado o sin permiso para compartirlo) el mensaje sale sin esa parte, nunca con un enlace que no funciona.
+ * Acción de WhatsApp de la orden mientras está en curso: abre WhatsApp con el mensaje armado con los datos reales de la OT y el enlace de seguimiento.
+ * No envía nada solo. El teléfono del cliente sólo llega si la persona puede consultar clientes; sin él, WhatsApp pide elegir el contacto. Sin enlace
+ * disponible (seguimiento desactivado o sin permiso para compartirlo) el mensaje sale sin esa parte, nunca con un enlace que no funciona.
+ * Con la orden «lista para entregar» la reemplaza `AvisoListaParaRetirar` (el aviso de retiro), así no hay dos botones de WhatsApp a la vez.
  */
 export function BotonWhatsAppOrden({ orden, tam, variante }: { orden: OrdenWhatsApp; tam?: 'sm'; variante?: 'primario' }) {
   const { puede, me } = useAuth();
   const { data: s, isLoading } = useSeguimiento(orden.id, puede('seguimiento.ver'));
-  if (orden.estado === 'entregada' || orden.estado === 'cancelada') return null;
+  if (orden.estado === 'entregada' || orden.estado === 'cancelada' || orden.estado === 'lista') return null;
   const texto = mensajeOrdenWhatsApp({
     cliente: orden.cliente,
     vehiculo: [orden.marca, orden.modelo].filter(Boolean).join(' '),
@@ -62,32 +67,59 @@ export function BotonWhatsAppOrden({ orden, tam, variante }: { orden: OrdenWhats
     numero: orden.numero,
     taller: me?.taller.nombre,
     url: s?.activo ? s.url : null,
-    listo: orden.estado === 'lista',
   });
   const href = whatsapp(orden.cliente_telefono, texto) ?? `https://wa.me/?text=${encodeURIComponent(texto)}`;
   const boton = <Boton tam={tam} variante={variante} disabled={isLoading} icono={<MessageCircle className="size-4" />}>Enviar WhatsApp al cliente</Boton>;
   return isLoading ? boton : <a href={href} target="_blank" rel="noreferrer noopener">{boton}</a>;
 }
 
-async function copiar(texto: string): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(texto);
-    return true;
-  } catch {
-    // Navegadores sin portapapeles asíncrono o sin conexión segura: se selecciona un campo y se copia.
-    const t = document.createElement('textarea');
-    t.value = texto;
-    t.setAttribute('readonly', '');
-    t.style.position = 'fixed';
-    t.style.opacity = '0';
-    document.body.appendChild(t);
-    t.select();
-    try {
-      return document.execCommand('copy');
-    } finally {
-      document.body.removeChild(t);
-    }
-  }
+/**
+ * Aviso de vehículo listo para retirar: aparece mientras la OT está «lista para entregar» y es una decisión explícita del administrativo (cambiar el
+ * estado, también desde el tablero, nunca abre WhatsApp). Usa el cliente responsable de ESTA orden y el enlace de seguimiento vigente; no crea ni
+ * reactiva enlaces: si no hay uno activo, el mensaje sale sin enlace y se indica cómo habilitarlo. Abrir WhatsApp no marca nada como enviado.
+ */
+export function AvisoListaParaRetirar({ orden }: { orden: OrdenWhatsApp }) {
+  const { puede, me } = useAuth();
+  const verSeg = puede('seguimiento.ver');
+  const { data: s, isLoading } = useSeguimiento(orden.id, verSeg);
+  if (orden.estado !== 'lista') return null;
+  const url = s?.activo ? s.url : null;
+  const texto = mensajeListoWhatsApp({
+    taller: me?.taller.nombre,
+    cliente: orden.cliente,
+    vehiculo: [orden.marca, orden.modelo].filter(Boolean).join(' '),
+    patente: orden.patente,
+    url,
+    pago: (s?.pago_portal ?? null) as PagoEnPortal | null,
+  });
+  const avisos: string[] = [];
+  if (!verSeg) avisos.push('Sin permiso para consultar el seguimiento: el mensaje sale sin el enlace.');
+  else if (s && !s.activo) {
+    avisos.push(
+      `El seguimiento de esta orden está ${s.existe ? 'desactivado' : 'sin activar'}: el mensaje sale sin enlace. ${puede('seguimiento.gestionar') ? 'Para incluirlo, activalo desde «Seguimiento del cliente».' : 'Pedile a quien administra el seguimiento que lo active.'}`,
+    );
+  } else if (s && !url) avisos.push('No tenés permiso para compartir el enlace de seguimiento: el mensaje sale sin él.');
+  if (url && s?.pago_portal === 'sin_importe') avisos.push('El importe todavía no está confirmado en la página del cliente, así que el mensaje no lo menciona. Podés informarlo desde «Pago del cliente».');
+  return (
+    <Aviso tono="verde">
+      <div className="space-y-2.5">
+        <p><strong>Vehículo listo para entregar.</strong> Avisale al cliente{orden.cliente ? ` (${orden.cliente})` : ''} que puede retirarlo: se abre WhatsApp con el mensaje para que lo revises y lo envíes vos.</p>
+        {isLoading && verSeg ? (
+          <p className="text-xs text-tenue">Preparando el mensaje…</p>
+        ) : (
+          <AccionesMensajeWhatsApp
+            telefono={orden.cliente_telefono}
+            texto={texto}
+            etiqueta="Avisar al cliente por WhatsApp"
+            variante="primario"
+            tam="sm"
+            avisoSinTelefono={orden.cliente === undefined ? 'No tenés permiso para ver el teléfono del cliente: no se puede abrir la conversación. Copiá el mensaje y envialo a mano.' : undefined}
+          />
+        )}
+        {avisos.map((a) => <p key={a} className="text-xs text-amber-800">{a}</p>)}
+      </div>
+    </Aviso>
+  );
 }
 
 export function SeguimientoCliente({ orden }: { orden: { id: string; numero: number; cliente_telefono?: string | null } }) {
@@ -175,7 +207,7 @@ export function SeguimientoCliente({ orden }: { orden: { id: string; numero: num
                     <Boton icono={<QrCode className="size-4" />} onClick={() => setQr(true)}>Mostrar código QR</Boton>
                     <a href={url} target="_blank" rel="noreferrer noopener" className="contents"><Boton icono={<ExternalLink className="size-4" />} className="w-full">Ver como cliente</Boton></a>
                   </div>
-                  <p className="text-xs text-tenue">Para avisarle al cliente usá «Enviar WhatsApp al cliente» (arriba): lleva este enlace y no se envía nada automáticamente.</p>
+                  <p className="text-xs text-tenue">Para avisarle al cliente usá el botón de WhatsApp de arriba: lleva este enlace y no se envía nada automáticamente.</p>
                 </div>
               ) : (
                 <Aviso>El seguimiento está activo. No tenés permiso para ver ni compartir el enlace.</Aviso>

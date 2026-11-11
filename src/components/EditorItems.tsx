@@ -1,5 +1,5 @@
 // Editor de ítems y totales compartido por presupuestos, órdenes de trabajo y ventas.
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Clock, Package, Plus, Trash2, Wrench } from 'lucide-react';
 import { api, qs } from '@/lib/api';
@@ -9,6 +9,9 @@ import { calcularTotales } from '@shared/totals';
 import { formatearMinutos } from '@shared/tempario';
 import { buscarPorCodigo } from '@/lib/lector';
 import { Boton, Buscador, Campo, cn, Input, InputMoneda, Insignia, Select, useDebounce, useToast } from './ui';
+
+// El formulario de Artículos (el mismo de Inventario) se carga sólo cuando alguien abre el alta rápida.
+const FormArticulo = lazy(() => import('@/pages/stock/Articulos').then((m) => ({ default: m.FormArticulo })));
 
 export interface ItemUI {
   key: string;
@@ -125,9 +128,40 @@ function AgregarServicio({ onAgregar, listaId, vehiculoId }: { onAgregar: (i: It
   );
 }
 
-function AgregarArticulo({ onAgregar, listaId }: { onAgregar: (i: ItemUI) => void; listaId?: string | null }) {
+/**
+ * Precio de un artículo recién creado con la lista del documento (fijo de la lista o por su regla), igual que lo devuelve la búsqueda.
+ * Si no se puede resolver por la lista, el precio base del artículo.
+ */
+async function articuloParaItem(id: string, nombre: string, listaId?: string | null): Promise<any> {
+  if (listaId) {
+    const r = await api.get<any[]>(`/articulos?limite=50&q=${encodeURIComponent(nombre)}&lista_id=${listaId}`).catch(() => []);
+    const a = r.find((x) => x.id === id);
+    if (a) return a;
+  }
+  return api.get<any>(`/articulos/${id}`);
+}
+
+function AgregarArticulo({ onAgregar, listaId, altaArticulo }: { onAgregar: (i: ItemUI) => void; listaId?: string | null; altaArticulo?: { nota: string } }) {
   const toast = useToast();
   const [q, setQ] = useState('');
+  const [nuevo, setNuevo] = useState(false);
+  // El alta termina después de dos consultas: se agrega con la versión más reciente de la lista de ítems (lo escrito mientras tanto no se pierde).
+  const agregarActual = useRef(onAgregar);
+  agregarActual.current = onAgregar;
+  // Alta rápida con el formulario de Artículos (sin stock inicial): al guardar, el artículo queda seleccionado en el documento y lo ya cargado se conserva.
+  const alCrear = async (id?: string) => {
+    setNuevo(false);
+    if (!id) return;
+    try {
+      const base = await api.get<any>(`/articulos/${id}`);
+      const a = await articuloParaItem(id, base.nombre, listaId);
+      agregarActual.current({ key: k(), tipo: 'articulo', articulo_id: a.id, descripcion: a.nombre, cantidad: 1, precio_unitario: a.precio_lista ?? a.precio ?? 0, desc_pct: 0, stock: a.stock ?? 0 });
+      setQ('');
+      toast.ok('Artículo creado y agregado');
+    } catch (e) {
+      toast.error(e as Error);
+    }
+  };
   // Lector de códigos de barras (USB, como teclado): el código seguido de Enter agrega el artículo directamente.
   const leer = async (codigo: string) => {
     const a = await buscarPorCodigo(codigo).catch(() => null);
@@ -139,7 +173,11 @@ function AgregarArticulo({ onAgregar, listaId }: { onAgregar: (i: ItemUI) => voi
   const { data = [] } = useQuery({ queryKey: ['articulos', { q: dq, sel: 1, listaId: listaId ?? null }], queryFn: () => api.get<any[]>(`/articulos?limite=20&q=${encodeURIComponent(dq)}${listaId ? `&lista_id=${listaId}` : ''}`), enabled: dq.length >= 1 });
   return (
     <div className="space-y-2">
-      <Buscador value={q} onChange={setQ} onEnter={leer} placeholder="Buscar repuesto por nombre, código o marca… (o escaneá el código de barras)" autoFocus />
+      <div className="flex flex-wrap items-start gap-2">
+        <div className="min-w-0 flex-1 basis-56"><Buscador value={q} onChange={setQ} onEnter={leer} placeholder="Buscar repuesto por nombre, código o marca… (o escaneá el código de barras)" autoFocus /></div>
+        {altaArticulo && <Boton icono={<Plus className="size-4" />} onClick={() => setNuevo(true)}>Nuevo artículo</Boton>}
+      </div>
+      {nuevo && altaArticulo && <Suspense fallback={null}><FormArticulo sinStock nombreInicial={q.trim()} notaStock={altaArticulo.nota} onCerrar={alCrear} /></Suspense>}
       {dq && (
         <ul className="max-h-60 divide-y divide-borde overflow-y-auto rounded-ctl border border-borde bg-white text-sm">
           {data.map((a) => (
@@ -163,7 +201,7 @@ function AgregarArticulo({ onAgregar, listaId }: { onAgregar: (i: ItemUI) => voi
               </button>
             </li>
           ))}
-          {!data.length && <li className="px-3 py-3 text-tenue">Sin resultados</li>}
+          {!data.length && <li className="px-3 py-3 text-tenue">Sin resultados{altaArticulo ? '. Podés crearlo con «Nuevo artículo».' : ''}</li>}
         </ul>
       )}
     </div>
@@ -194,8 +232,12 @@ function AgregarLibre({ onAgregar }: { onAgregar: (i: ItemUI) => void }) {
 }
 
 export function EditorItems({
-  items, onItems, params, onParams, soloLectura, conArticulos = true, listaId, vehiculoId,
-}: { items: ItemUI[]; onItems: (i: ItemUI[]) => void; params: ParamsUI; onParams: (p: ParamsUI) => void; soloLectura?: boolean; conArticulos?: boolean; listaId?: string | null; vehiculoId?: string | null }) {
+  items, onItems, params, onParams, soloLectura, conArticulos = true, listaId, vehiculoId, altaArticulo,
+}: {
+  items: ItemUI[]; onItems: (i: ItemUI[]) => void; params: ParamsUI; onParams: (p: ParamsUI) => void; soloLectura?: boolean; conArticulos?: boolean; listaId?: string | null; vehiculoId?: string | null;
+  /** Habilita «Nuevo artículo» junto al buscador de repuestos (quien lo use debe poder crear artículos; el servidor también lo exige). */
+  altaArticulo?: { nota: string };
+}) {
   const [modo, setModo] = useState<'servicio' | 'articulo' | 'libre' | null>(null);
   const t = calcularTotales(items, params);
   const upd = (key: string, cambios: Partial<ItemUI>) => onItems(items.map((i) => (i.key === key ? { ...i, ...cambios } : i)));
@@ -218,7 +260,7 @@ export function EditorItems({
           {modo && (
             <div className="mt-3 rounded-card border border-borde bg-slate-50/60 p-3">
               {modo === 'servicio' && <AgregarServicio onAgregar={agregar} listaId={listaId} vehiculoId={vehiculoId} />}
-              {modo === 'articulo' && <AgregarArticulo onAgregar={agregar} listaId={listaId} />}
+              {modo === 'articulo' && <AgregarArticulo onAgregar={agregar} listaId={listaId} altaArticulo={altaArticulo} />}
               {modo === 'libre' && <AgregarLibre onAgregar={agregar} />}
             </div>
           )}

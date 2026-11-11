@@ -15,8 +15,10 @@ export function EstadoOTBadge({ estado }: { estado: EstadoOT }) {
   return <Insignia tono={TONO_OT[estado]}>{ESTADO_OT_LABEL[estado]}</Insignia>;
 }
 
-export function EstadoPresupuestoBadge({ estado, vencido }: { estado: EstadoPresupuesto; vencido?: boolean | number }) {
+/** `desdeOrden`: presupuesto creado desde una OT existente; «convertido» en ese caso significa que sus ítems se incorporaron a esa misma OT. */
+export function EstadoPresupuestoBadge({ estado, vencido, desdeOrden }: { estado: EstadoPresupuesto; vencido?: boolean | number; desdeOrden?: boolean | number }) {
   if (vencido && (estado === 'pendiente' || estado === 'aprobado')) return <Insignia tono="rojo">Vencido</Insignia>;
+  if (desdeOrden && estado === 'convertido') return <Insignia tono="azul">Incorporado a la OT</Insignia>;
   const t: Record<EstadoPresupuesto, Tono> = { pendiente: 'ambar', aprobado: 'verde', rechazado: 'rojo', convertido: 'azul', anulado: 'gris' };
   return <Insignia tono={t[estado]}>{ESTADO_PRESUPUESTO_LABEL[estado]}</Insignia>;
 }

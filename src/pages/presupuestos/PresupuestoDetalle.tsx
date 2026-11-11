@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { Check, MessageCircle, Pencil, Printer, Wallet, Wrench, X } from 'lucide-react';
+import { Check, ListPlus, MessageCircle, Pencil, Printer, Wallet, Wrench, X } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { fecha, km, money, numero, whatsapp } from '@/lib/format';
@@ -37,6 +37,15 @@ export function PresupuestoDetalle() {
     },
     onError: toast.error,
   });
+  const incorporar = useMutation({
+    mutationFn: () => api.post<any>(`/presupuestos/${id}/incorporar`),
+    onSuccess: (r) => {
+      ['presupuesto', 'presupuestos', 'orden', 'ordenes', 'dashboard'].forEach((k) => qc.invalidateQueries({ queryKey: [k] }));
+      toast.ok(`Se incorporaron ${r.agregados} ${r.agregados === 1 ? 'ítem' : 'ítems'} a la OT #${numero(r.orden_numero)}`);
+      nav(`/ordenes/${r.orden_id}`);
+    },
+    onError: toast.error,
+  });
   const conv = useMutation({
     mutationFn: () => api.post(`/presupuestos/${id}/convertir`, { mecanico_id: mec || null, fecha_prometida: prometida || null }),
     onSuccess: (o) => {
@@ -50,6 +59,19 @@ export function PresupuestoDetalle() {
   if (isLoading) return <Cargando />;
   if (error) return <ErrorCaja error={error} reintentar={refetch} />;
   const abierto = p.estado === 'pendiente' || p.estado === 'aprobado';
+  // Presupuesto creado desde una OT existente: nunca genera otra OT; aprobado, se incorpora a esa misma orden.
+  const deOrden = !!p.desde_orden;
+  const otEditable = ['recibida', 'diagnostico', 'en_reparacion', 'esperando_repuestos'].includes(p.orden_estado);
+  const confirmarIncorporar = async () => {
+    const condiciones = p.desc_global_pct > 0 || p.desc_global_monto > 0 || p.recargo_pct > 0;
+    const texto = [
+      `Los trabajos y repuestos de este presupuesto (${p.items.length} ${p.items.length === 1 ? 'ítem' : 'ítems'}) se agregan a la OT #${numero(p.orden_numero)} con los precios aprobados. No se crea otra orden.`,
+      'Los repuestos se descuentan del stock recién al pasar la OT a «Lista para entregar», como siempre. No se genera ningún cargo ni cobro.',
+      condiciones ? 'El descuento general y el recargo del presupuesto no se trasladan: la OT conserva sus propias condiciones. Revisalas después si corresponde.' : '',
+      'Se hace una sola vez.',
+    ].filter(Boolean).join(' ');
+    if (await confirmar(`Incorporar a la OT #${numero(p.orden_numero)}`, texto)) incorporar.mutate();
+  };
   const wa = whatsapp(p.cliente_telefono, mensajePresupuestoWhatsApp({
     taller: me?.taller.nombre, cliente: p.cliente, vehiculo: [p.marca, p.modelo].filter(Boolean).join(' '), patente: p.patente,
     numero: numero(p.numero), total: p.total == null ? null : money(p.total), validez: p.valido_hasta ? fecha(p.valido_hasta) : null,
@@ -60,7 +82,7 @@ export function PresupuestoDetalle() {
       {dialogo}
       <Encabezado
         volver="/presupuestos"
-        titulo={<span className="flex flex-wrap items-center gap-3">Presupuesto P-{numero(p.numero)} <EstadoPresupuestoBadge estado={p.estado} vencido={p.vencido} /></span>}
+        titulo={<span className="flex flex-wrap items-center gap-3">Presupuesto P-{numero(p.numero)} <EstadoPresupuestoBadge estado={p.estado} vencido={p.vencido} desdeOrden={p.desde_orden} /></span>}
         subtitulo={`${p.cliente} · ${p.patente} ${[p.marca, p.modelo].filter(Boolean).join(' ')}`}
         acciones={
           <>
@@ -72,7 +94,13 @@ export function PresupuestoDetalle() {
       />
       {p.vencido ? <Aviso tono="ambar" className="mb-4">El presupuesto venció el {fecha(p.valido_hasta)}. Revisá los precios antes de convertirlo.</Aviso> : null}
       {p.estado === 'convertido' && p.orden_id && (
-        <Aviso tono="verde" className="mb-4">Convertido en <Link className="font-semibold underline" to={`/ordenes/${p.orden_id}`}>OT #{numero(p.orden_numero)}</Link>.</Aviso>
+        <Aviso tono="verde" className="mb-4">{deOrden ? 'Incorporado a la' : 'Convertido en'} <Link className="font-semibold underline" to={`/ordenes/${p.orden_id}`}>OT #{numero(p.orden_numero)}</Link>.</Aviso>
+      )}
+      {deOrden && p.estado !== 'convertido' && (
+        <Aviso className="mb-4">
+          Presupuesto de la <Link className="font-semibold underline" to={`/ordenes/${p.orden_id}`}>OT #{numero(p.orden_numero)}</Link>. Si el cliente lo aprueba no se crea otra orden: sus trabajos y repuestos se incorporan a esa OT.
+          {p.estado === 'rechazado' && ' Rechazarlo no cancela ni modifica la OT.'}
+        </Aviso>
       )}
       <div className="grid gap-5 xl:grid-cols-3">
         <Tarjeta titulo="Detalle" className="xl:col-span-2">
@@ -82,7 +110,13 @@ export function PresupuestoDetalle() {
           {abierto && (
             <Tarjeta titulo="Acciones">
               <div className="flex flex-col gap-2">
-                <Boton variante="primario" icono={<Wrench className="size-4" />} onClick={() => setConvertir(true)}>Convertir en orden de trabajo</Boton>
+                {!deOrden && <Boton variante="primario" icono={<Wrench className="size-4" />} onClick={() => setConvertir(true)}>Convertir en orden de trabajo</Boton>}
+                {deOrden && p.estado === 'aprobado' && puede('ordenes.modificar') && (
+                  <>
+                    <Boton variante="primario" icono={<ListPlus className="size-4" />} disabled={!otEditable} cargando={incorporar.isPending} onClick={confirmarIncorporar}>Incorporar a la OT #{numero(p.orden_numero)}</Boton>
+                    {!otEditable && <p className="text-xs text-tenue">La OT no está en reparación: para incorporar el presupuesto, volvela a «En reparación».</p>}
+                  </>
+                )}
                 {p.estado === 'pendiente' && <Boton variante="exito" icono={<Check className="size-4" />} cargando={estado.isPending} onClick={() => estado.mutate('aprobado')}>Marcar aprobado</Boton>}
                 {p.estado === 'aprobado' && <Boton onClick={() => estado.mutate('pendiente')}>Volver a pendiente</Boton>}
                 <Boton icono={<X className="size-4" />} onClick={() => estado.mutate('rechazado')}>Rechazado por el cliente</Boton>
@@ -110,7 +144,7 @@ export function PresupuestoDetalle() {
                   ))}
                 </ul>
               )}
-              <p className="mt-2 text-xs text-tenue">Al convertir el presupuesto en OT los anticipos siguen vinculados: se aplican al comprobante de la orden.</p>
+              <p className="mt-2 text-xs text-tenue">{deOrden ? 'Los anticipos de este presupuesto quedan vinculados también a su OT: se aplican al comprobante de la orden.' : 'Al convertir el presupuesto en OT los anticipos siguen vinculados: se aplican al comprobante de la orden.'}</p>
             </Tarjeta>
           )}
           <Tarjeta titulo="Datos">
@@ -120,6 +154,7 @@ export function PresupuestoDetalle() {
               <Dato etiqueta="Cliente"><Link to={`/clientes/${p.cliente_id}`} className="text-marca-700">{p.cliente}</Link></Dato>
               <Dato etiqueta="Vehículo"><Link to={`/vehiculos/${p.vehiculo_id}`} className="text-marca-700">{p.patente}</Link></Dato>
               <Dato etiqueta="Kilometraje">{km(p.km)}</Dato>
+              {deOrden && <Dato etiqueta="Orden de trabajo"><Link to={`/ordenes/${p.orden_id}`} className="text-marca-700">OT #{numero(p.orden_numero)}</Link></Dato>}
               <Dato etiqueta="Total"><span className="font-semibold">{money(p.total)}</span></Dato>
               <Dato etiqueta="Observaciones" className="col-span-2">{p.observaciones}</Dato>
             </dl>
