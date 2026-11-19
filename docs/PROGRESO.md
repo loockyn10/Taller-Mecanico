@@ -1302,3 +1302,24 @@ Funcionalidades generales (no a medida de un taller), sobre los circuitos existe
 2. Si el cliente responsable de la OT cambia después de crear el presupuesto, editarlo o incorporarlo da error: hay que armar uno nuevo.
 3. El mensaje del turno usa los datos guardados (lo editado sin guardar no entra).
 4. Sin pruebas en teléfonos físicos ni con WhatsApp real; no se inició sesión en producción.
+
+## 144. Reabrir una orden entregada por error (2026-11-19)
+Pedido del primer cliente: un administrativo marcó una OT como «Entregada» por error y el vehículo seguía en el taller. **Sin migración.**
+
+**Diagnóstico previo.** El servidor ya permitía `entregada → lista → en_reparacion` por `POST /ordenes/:id/estado`, pero la pantalla ocultaba «Cambiar estado» en una OT cerrada (no había forma de usarlo desde la interfaz), no pedía motivo, no distinguía permisos y el aviso de comprobante vigente sólo aparecía en el segundo paso (la OT quedaba a medias en «Lista»).
+
+**Qué hay ahora.**
+- **Acción «Reabrir orden»** en la ficha de una OT entregada (`POST /api/ordenes/:id/reabrir`, cuerpo `{ motivo, confirmar: true }`; `GET /api/ordenes/:id/reapertura` para la revisión previa). Permiso nuevo **`ordenes.reabrir`** (exige `ordenes.ver` y `ordenes.modificar`): lo traen propietario y administrador; recepción y mecánico no, pero se puede otorgar a una persona desde Configuración → Usuarios. Motivo obligatorio (5 a 300 caracteres) y confirmación en un cuadro de diálogo.
+- **Una sola regla de estados.** `cambiarEstadoOrden` (en `worker/modules/ordenes.ts`) es ahora la única implementación de stock, mano de obra estimada, cronómetros, turnos e historial: la usan el cambio de estado común y la reapertura. `TRANSICIONES_OT.entregada = ['en_reparacion']` y el cambio común **ya no saca** a una OT de «Entregada» (responde 409 `usar_reabrir`).
+- **Qué se conserva:** cliente, vehículo, ítems, tareas, tiempos, notas, fotografías, check-lists (la entrega firmada no se toca) e historial. La transición `entregada → en_reparacion` queda en `orden_eventos` (con quién y cuándo) con la nota «Reapertura de orden entregada. Motivo: …» y además en `auditoria` (`orden`/`reabrir`, con motivo y efecto sobre el stock). `fecha_entregada` vuelve a null (regla existente); al volver a entregar se registra la nueva fecha.
+- **Stock:** al reabrir se repone UNA vez al depósito de la OT (movimiento `reverso_ot`); al dejarla otra vez «Lista para entregar» se descuenta UNA vez (clave de idempotencia por ciclo = versión de la OT); entregar de nuevo no descuenta. Probado con doble clic y solicitudes simultáneas.
+- **Bloqueos (nada se anula solo):** con un **comprobante interno vigente** no se reabre; la respuesta lista los pasos, en orden: nota de crédito si hay factura fiscal, anular devoluciones, anular los cobros aplicados (o desaplicar saldo a favor) y anular el comprobante. Cada paso lo hace quien tenga el permiso correspondiente (`cobros.anular`, `ventas.anular`) con los endpoints de siempre. Quien no ve ventas no recibe importes. El lote de la reapertura lleva una guarda: si se emite un comprobante entre la revisión y la confirmación, no se aplica nada.
+- **Sin bloqueo, sólo aviso:** anticipos de la OT (quedan como estaban), comprobantes de transferencia del portal pendientes de verificar (siguen pendientes) y el enlace de seguimiento (el cliente verá «Se retomó la reparación»; el paso «Entregado» queda en su historial y se puede ocultar con «Seguimiento del cliente»; el motivo y la nota interna nunca se publican).
+- **Contabilidad:** los asientos nacen de comprobantes y cobros, no del estado de la OT. Con comprobante vigente se bloquea; sin comprobante no hay asientos que revertir (probado: la cantidad de asientos y la verificación de cuentas corrientes no cambian).
+
+**Pruebas.** `tests/api/reapertura.test.ts` (17): permisos (recepción y mecánico 403; administrador sí; otorgable), motivo y confirmación, sólo entregadas, aislamiento entre talleres, cambio común bloqueado, stock repuesto una vez y descontado una vez (concurrencia), historial y auditoría, conservación de datos, seguimiento público sin filtrar el motivo, anticipos intactos, contabilidad sin asientos nuevos y bloqueos por comprobante y cobros (con resolución posterior por quien corresponde). Se ajustaron `tests/unit/totals.test.ts` y `tests/api/seguimiento.test.ts` a la regla nueva.
+
+### Límites (reapertura)
+1. Mientras la OT está reabierta el stock repuesto figura disponible aunque las piezas ya estén instaladas en el vehículo (regla de stock existente: se repone y se vuelve a descontar al dejarla lista); si se vende ese stock antes, dejarla lista falla por falta de existencia (salvo que el taller permita stock negativo).
+2. Los turnos marcados «completado» al entregar no se reabren solos.
+3. Con comprobante vigente la reapertura exige el circuito de anulación (cobros → comprobante); no hay atajo a propósito.

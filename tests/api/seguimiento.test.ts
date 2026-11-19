@@ -141,8 +141,7 @@ describe('3 y 4. cambio de estado en Fierro y reflejo en el seguimiento', () => 
     expect(f.estado).toMatchObject({ clave: 'entregada', cerrado: true });
     expect(f.recorrido.every((p: any) => p.situacion !== 'pendiente')).toBe(true);
     // Se reabre para el resto de las pruebas
-    await T.rec.api.post(`/api/ordenes/${T.ot.id}/estado`, { estado: 'lista' });
-    await T.rec.api.post(`/api/ordenes/${T.ot.id}/estado`, { estado: 'en_reparacion' });
+    expect((await T.a.api.post(`/api/ordenes/${T.ot.id}/reabrir`, { motivo: 'Prueba del seguimiento público', confirmar: true })).status).toBe(200);
   });
 });
 

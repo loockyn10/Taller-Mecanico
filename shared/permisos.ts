@@ -21,6 +21,7 @@ export const PERMISOS = [
   'ordenes.asignar', // asignar el mecánico responsable, los participantes y las tareas de las órdenes (sin tocar importes)
   'ordenes.imprimir', // imprimir la hoja de la orden para el mecánico (PDF A4 sin precios), sólo de las órdenes a las que tiene acceso
   'ordenes.imprimir_administracion', // imprimir además la copia de administración
+  'ordenes.reabrir', // reabrir una orden entregada por error (vuelve a «En reparación», con motivo y sin tocar cobros ni comprobantes)
   'turnos.ver',
   'turnos.gestionar',
   // ── Fotografías de vehículos y órdenes de trabajo
@@ -125,6 +126,7 @@ export const REQUIERE: Partial<Record<Permiso, readonly Permiso[]>> = {
   'ordenes.asignar': ['ordenes.ver'],
   'ordenes.imprimir': ['ordenes.asignadas'],
   'ordenes.imprimir_administracion': ['ordenes.ver', 'ordenes.imprimir'],
+  'ordenes.reabrir': ['ordenes.ver', 'ordenes.modificar'],
   'mantenimientos.ver': ['vehiculos.ver'],
   'mantenimientos.gestionar': ['mantenimientos.ver'],
   'ordenes.ver': ['ordenes.asignadas'],
@@ -303,6 +305,7 @@ export const INFO_PERMISOS: Record<Permiso, InfoPermiso> = {
   'ordenes.imprimir': { etiqueta: 'Imprimir la orden para el mecánico', ayuda: 'PDF A4 con los datos para trabajar y renglones para anotar. Sin precios ni costos. Sólo de las órdenes a las que tiene acceso' },
   'ordenes.imprimir_administracion': { etiqueta: 'Imprimir la copia de administración', ayuda: 'Segunda copia de la orden, identificada para administración' },
   'ordenes.modificar': { etiqueta: 'Modificar órdenes de trabajo', ayuda: 'Editar ítems, estados y check-list. La edición de ítems requiere ver precios y presupuestos valorizados' },
+  'ordenes.reabrir': { etiqueta: 'Reabrir órdenes entregadas', ayuda: 'Corrige una entrega hecha por error: la orden vuelve a «En reparación» con el motivo registrado. No anula cobros ni comprobantes: si los hay, se resuelven antes' },
   'turnos.ver': { etiqueta: 'Ver agenda de turnos' },
   'turnos.gestionar': { etiqueta: 'Gestionar turnos' },
   'fotos.ver': { etiqueta: 'Ver fotografías', ayuda: 'De los vehículos y de las órdenes a las que tiene acceso' },
@@ -371,7 +374,7 @@ export const INFO_PERMISOS: Record<Permiso, InfoPermiso> = {
 
 export const GRUPOS_PERMISOS: Array<{ titulo: string; permisos: Permiso[] }> = [
   { titulo: 'Clientes y vehículos', permisos: ['clientes.ver', 'clientes.crear', 'clientes.editar', 'vehiculos.ver', 'vehiculos.crear', 'vehiculos.editar'] },
-  { titulo: 'Presupuestos, órdenes, agenda y mantenimientos', permisos: ['presupuestos.ver', 'presupuestos.gestionar', 'ordenes.ver', 'ordenes.asignadas', 'ordenes.trabajar_asignadas', 'ordenes.crear', 'ordenes.modificar', 'ordenes.asignar', 'ordenes.imprimir', 'ordenes.imprimir_administracion', 'turnos.ver', 'turnos.gestionar', 'mantenimientos.ver', 'mantenimientos.gestionar'] },
+  { titulo: 'Presupuestos, órdenes, agenda y mantenimientos', permisos: ['presupuestos.ver', 'presupuestos.gestionar', 'ordenes.ver', 'ordenes.asignadas', 'ordenes.trabajar_asignadas', 'ordenes.crear', 'ordenes.modificar', 'ordenes.asignar', 'ordenes.imprimir', 'ordenes.imprimir_administracion', 'ordenes.reabrir', 'turnos.ver', 'turnos.gestionar', 'mantenimientos.ver', 'mantenimientos.gestionar'] },
   { titulo: 'Fotografías', permisos: ['fotos.ver', 'fotos.subir', 'fotos.eliminar'] },
   { titulo: 'Recepción y entrega de vehículos', permisos: ['checklists.ver', 'checklists.recepcion', 'checklists.entrega', 'checklists.corregir', 'checklists.firmas'] },
   { titulo: 'Seguimiento del cliente', permisos: ['seguimiento.ver', 'seguimiento.gestionar', 'seguimiento.compartir', 'seguimiento.mensajes'] },

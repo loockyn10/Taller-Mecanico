@@ -16,14 +16,18 @@ export const ESTADO_OT_LABEL: Record<EstadoOT, string> = {
 /** Estados abiertos (trabajo en curso). */
 export const ESTADOS_OT_ABIERTOS: EstadoOT[] = ['recibida', 'diagnostico', 'en_reparacion', 'esperando_repuestos', 'lista'];
 
-/** Transiciones permitidas. Pasar a 'lista' o 'entregada' consume stock; volver desde ellas lo repone. */
+/**
+ * Transiciones permitidas. Pasar a 'lista' o 'entregada' consume stock; volver desde ellas lo repone.
+ * Una orden entregada sólo vuelve a trabajo con «Reabrir orden» (POST /ordenes/:id/reabrir: permiso propio, motivo obligatorio y revisión de cobros y comprobantes):
+ * el cambio de estado común no sale de 'entregada'.
+ */
 export const TRANSICIONES_OT: Record<EstadoOT, EstadoOT[]> = {
   recibida: ['diagnostico', 'en_reparacion', 'esperando_repuestos', 'lista', 'cancelada'],
   diagnostico: ['recibida', 'en_reparacion', 'esperando_repuestos', 'lista', 'cancelada'],
   en_reparacion: ['diagnostico', 'esperando_repuestos', 'lista', 'cancelada'],
   esperando_repuestos: ['diagnostico', 'en_reparacion', 'lista', 'cancelada'],
   lista: ['en_reparacion', 'entregada', 'cancelada'],
-  entregada: ['lista'],
+  entregada: ['en_reparacion'],
   cancelada: ['recibida'],
 };
 

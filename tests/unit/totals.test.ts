@@ -54,8 +54,8 @@ describe('utilidades de dominio', () => {
   it('normaliza patentes', () => {
     expect(normalizarPatente(' ab-123 cd ')).toBe('AB123CD');
   });
-  it('una OT entregada solo puede volver a "lista"', () => {
-    expect(TRANSICIONES_OT.entregada).toEqual(['lista']);
+  it('una OT entregada solo vuelve a trabajo ("en reparación") reabriéndola con su acción propia', () => {
+    expect(TRANSICIONES_OT.entregada).toEqual(['en_reparacion']);
   });
   it('el empleado no gestiona usuarios ni configuración', () => {
     const emp = permisosEfectivos('empleado');

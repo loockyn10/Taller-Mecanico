@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { ArrowRight, ClipboardCheck, FilePlus2, Pencil, Printer, Receipt, Wallet, X } from 'lucide-react';
+import { ArrowRight, ClipboardCheck, FilePlus2, Pencil, Printer, Receipt, RotateCcw, Wallet, X } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { duracion, fecha, fechaHora, km, money, numero } from '@/lib/format';
@@ -161,6 +161,61 @@ function CambiarEstado({ orden, onCerrar, soloTaller }: { orden: any; onCerrar: 
 }
 
 /**
+ * Reabrir una orden entregada por error. Muestra antes de confirmar qué impide la reapertura (comprobante vigente, cobros, devoluciones: nada se anula solo)
+ * y qué pasará con el stock, los anticipos y el seguimiento; pide el motivo, que queda en el historial junto con quién y cuándo.
+ */
+function ReabrirOrden({ orden, onCerrar }: { orden: any; onCerrar: () => void }) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const [motivo, setMotivo] = useState('');
+  const { data, isLoading, error } = useQuery({
+    queryKey: ['reapertura', orden.id],
+    queryFn: () => api.get<{ puede: boolean; bloqueos: Array<{ codigo: string; titulo: string; detalle: string; pasos: string[] }>; avisos: Array<{ codigo: string; titulo: string; detalle: string }> }>(`/ordenes/${orden.id}/reapertura`),
+  });
+  const m = useMutation({
+    mutationFn: () => api.post(`/ordenes/${orden.id}/reabrir`, { motivo, confirmar: true }),
+    onSuccess: () => {
+      ['orden', 'ordenes', 'dashboard', 'articulos', 'turnos', 'reapertura', 'seguimiento'].forEach((k) => qc.invalidateQueries({ queryKey: [k] }));
+      toast.ok('Orden reabierta: volvió a «En reparación».');
+      onCerrar();
+    },
+    onError: toast.error,
+  });
+  const motivoOk = motivo.trim().length >= 5;
+  return (
+    <Modal
+      abierto
+      onCerrar={onCerrar}
+      titulo={`Reabrir la OT #${numero(orden.numero)}`}
+      pie={<><Boton onClick={onCerrar}>Cancelar</Boton><Boton variante="peligro" icono={<RotateCcw className="size-4" />} disabled={!data?.puede || !motivoOk} cargando={m.isPending} onClick={() => m.mutate()}>Sí, reabrir la orden</Boton></>}
+    >
+      <div className="space-y-4">
+        <p className="text-sm">La orden vuelve a <strong>«En reparación»</strong>. Se conservan el cliente, el vehículo, los trabajos, los repuestos, las fotografías y todo el historial; la entrega queda registrada en él. Usalo sólo para corregir una entrega marcada por error.</p>
+        {isLoading ? <p className="text-sm text-tenue">Revisando cobros, comprobantes y stock…</p> : error ? <Aviso tono="rojo">{(error as Error).message}</Aviso> : (
+          <>
+            {data?.bloqueos.map((b) => (
+              <Aviso key={b.codigo} tono="rojo">
+                <div className="space-y-1.5">
+                  <p className="font-semibold">{b.titulo}</p>
+                  <p>{b.detalle}</p>
+                  {b.pasos.length > 0 && <ol className="list-decimal space-y-0.5 pl-5">{b.pasos.map((p, i) => <li key={i}>{p}</li>)}</ol>}
+                </div>
+              </Aviso>
+            ))}
+            {data?.avisos.map((a) => (
+              <Aviso key={a.codigo}><span><strong>{a.titulo}.</strong> {a.detalle}</span></Aviso>
+            ))}
+          </>
+        )}
+        <Campo label="Motivo de la reapertura" requerido hint="Queda en el historial con tu nombre y la fecha. El cliente no lo ve.">
+          <Textarea rows={3} maxLength={300} value={motivo} onChange={(e) => setMotivo(e.target.value)} placeholder="Ej.: se marcó como entregada por error; el vehículo sigue en el taller" />
+        </Campo>
+      </div>
+    </Modal>
+  );
+}
+
+/**
  * Presupuestos vinculados a la OT: el que la originó (si nació de un presupuesto) y los creados desde ella. «Crear presupuesto» abre el formulario
  * de siempre con el cliente responsable y el vehículo de ESTA orden; aprobar uno de esos presupuestos nunca crea otra OT.
  */
@@ -228,6 +283,7 @@ export function OrdenDetalle() {
   const [tab, setTab] = useState<'trabajo' | 'tareas' | 'fotos' | 'checklist' | 'historial' | 'cobro'>(() => (['tareas', 'fotos', 'checklist', 'historial'].includes(params0.get('tab') ?? '') ? (params0.get('tab') as 'checklist') : 'trabajo'));
   const [editando, setEditando] = useState(false);
   const [estadoModal, setEstadoModal] = useState(false);
+  const [reabrirModal, setReabrirModal] = useState(false);
   const [cobro, setCobro] = useState(false);
   const [items, setItems] = useState<ItemUI[]>([]);
   const [params, setParams] = useState<ParamsUI>({ desc_global_pct: 0, desc_global_monto: 0, iva_pct: 0, recargo_pct: 0 });
@@ -343,6 +399,7 @@ export function OrdenDetalle() {
             <Boton icono={<Printer className="size-4" />} onClick={() => window.open(`/imprimir/orden/${o.id}`, '_blank')}>Imprimir</Boton>
             {puede('ordenes.imprimir') && <Boton icono={<Printer className="size-4" />} onClick={() => setImprimirOrden(true)} title="PDF A4 para el mecánico y copia para administración, sin precios">Imprimir orden</Boton>}
             {puedeTrabajar && <Boton variante="primario" icono={<ArrowRight className="size-4" />} onClick={() => setEstadoModal(true)}>Cambiar estado</Boton>}
+            {o.estado === 'entregada' && puede('ordenes.reabrir') && <Boton variante="primario" icono={<RotateCcw className="size-4" />} onClick={() => setReabrirModal(true)} title="Corrige una entrega marcada por error: vuelve a «En reparación»">Reabrir orden</Boton>}
           </>
         }
       />
@@ -450,7 +507,7 @@ export function OrdenDetalle() {
                 {o.eventos.map((e: any) => (
                   <li key={e.id}>
                     <span className="absolute -left-1.5 mt-1.5 size-3 rounded-full border-2 border-white bg-marca-500" />
-                    <div className="text-sm font-medium">{e.estado_anterior ? `${ESTADO_OT_LABEL[e.estado_anterior as EstadoOT]} → ` : ''}{ESTADO_OT_LABEL[e.estado_nuevo as EstadoOT]}</div>
+                    <div className="text-sm font-medium">{e.estado_anterior === 'entregada' && 'Orden reabierta · '}{e.estado_anterior ? `${ESTADO_OT_LABEL[e.estado_anterior as EstadoOT]} → ` : ''}{ESTADO_OT_LABEL[e.estado_nuevo as EstadoOT]}</div>
                     <div className="text-xs text-tenue">{fechaHora(e.created_at)} · {e.usuario ?? 'Sistema'}</div>
                     {e.nota && <div className="mt-1 text-sm">{e.nota}</div>}
                   </li>
@@ -591,6 +648,7 @@ export function OrdenDetalle() {
       </div>
 
       {estadoModal && <CambiarEstado orden={o} soloTaller={!puedeModificar} onCerrar={() => setEstadoModal(false)} />}
+      {reabrirModal && <ReabrirOrden orden={o} onCerrar={() => setReabrirModal(false)} />}
       {cobro && <ModalCobro abierto onCerrar={() => setCobro(false)} clienteId={o.cliente_id} ventaId={o.venta_id} />}
       {emitirCobrar && <ModalEmitirCobrar total={o.total - aplicadoCreditos} cargando={comprobante.isPending} onCerrar={() => setEmitirCobrar(false)} onConfirmar={(cobro) => comprobante.mutate({ condicion: 'contado', cobro, creditos: creditosAplicar })} />}
       {anticipo && <ModalAnticipo clienteFijo={{ id: o.cliente_id, nombre: o.cliente } as any} ordenId={o.id} onCerrar={() => setAnticipo(false)} />}

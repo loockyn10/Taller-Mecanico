@@ -1,8 +1,8 @@
 // Órdenes de trabajo: alta, edición, estados (con consumo/reposición de stock), check-list y comprobante.
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import type { AppEnv } from '../env';
-import { badRequest, body, conflict, forbidden, notFound, query, zFecha, zId, zTextoOpt } from '../lib/http';
+import { ApiError, badRequest, body, conflict, forbidden, notFound, query, zFecha, zId, zTextoOpt } from '../lib/http';
 import { all, auditar, first, guard, hoy, like, SEQ_VALOR, seqIncrementar, uid, type Stmt } from '../lib/db';
 import { requireAny, requirePerm, tiene } from '../lib/auth';
 import { exigirValorizado, limpiarDocumento, limpiarItems } from '../lib/privacidad';
@@ -418,11 +418,25 @@ ordenes.put('/:id', requirePerm('ordenes.modificar'), async (c) => {
  *  - Al entrar en un estado con stock (lista/entregada) desde uno sin stock: descuenta los artículos (una sola vez: stock_aplicado 0→1).
  *  - Al volver a un estado sin stock: repone los artículos (stock_aplicado 1→0, version+1 para nuevas claves de idempotencia).
  *  - No se puede reabrir una OT con comprobante vigente (primero hay que anular el comprobante).
+ *  - Una OT entregada no sale de ese estado por acá: se reabre con «Reabrir orden» (`/:id/reabrir`), que usa estas mismas reglas.
  */
 ordenes.post('/:id/estado', async (c) => {
-  const s = c.get('sesion');
-  const id = c.req.param('id');
   const d = await body(c, z.object({ estado: z.enum(ESTADOS_OT), nota: zTextoOpt(500) }));
+  return c.json(await cambiarEstadoOrden(c, c.req.param('id'), d.estado, d.nota));
+});
+
+/** Datos de una reapertura: sólo la ruta `/:id/reabrir` los pasa (el motivo ya validado). */
+interface Reapertura {
+  motivo: string;
+}
+
+/**
+ * Regla única de cambio de estado de una OT (stock, mano de obra estimada, cronómetros, turnos, historial). La usan el cambio de estado común
+ * y la reapertura de una orden entregada, de modo que ambos consumen y reponen stock exactamente igual (una sola vez por ciclo).
+ */
+async function cambiarEstadoOrden(c: Context<AppEnv>, id: string, destino: EstadoOT, nota: string | null | undefined, reapertura?: Reapertura): Promise<{ ok: true; stock?: 'descontado' | 'repuesto' | 'sin_cambios' }> {
+  const s = c.get('sesion');
+  const d = { estado: destino, nota: nota ?? null };
   await autorizarTrabajo(c.env.DB, s, id);
   // Quien solo puede actualizar sus órdenes asignadas no entrega ni cancela (eso es del mostrador) ni reabre órdenes cerradas.
   if (!tiene(s, 'ordenes.modificar') && !ESTADOS_DE_TALLER.includes(d.estado)) throw forbidden('Tu rol puede pasar la orden a diagnóstico, en reparación, esperando repuestos o lista');
@@ -433,8 +447,10 @@ ordenes.post('/:id/estado', async (c) => {
     id,
   );
   if (!o) throw notFound('Orden de trabajo');
-  if (o.estado === d.estado) return c.json({ ok: true });
+  if (reapertura && o.estado !== 'entregada') throw conflict('La orden no está entregada: sólo se reabren las órdenes entregadas', 'no_entregada');
+  if (o.estado === d.estado) return { ok: true };
   if (!tiene(s, 'ordenes.modificar') && ['entregada', 'cancelada'].includes(o.estado)) throw forbidden('La orden ya está cerrada');
+  if (o.estado === 'entregada' && !reapertura) throw conflict('Una orden entregada se vuelve a trabajar con «Reabrir orden» (pide el motivo y revisa cobros y comprobantes)', 'usar_reabrir');
   if (!TRANSICIONES_OT[o.estado].includes(d.estado)) throw conflict(`No se puede pasar de "${ESTADO_OT_LABEL[o.estado]}" a "${ESTADO_OT_LABEL[d.estado]}"`);
 
   const conStockDestino = ESTADOS_OT_CON_STOCK.includes(d.estado);
@@ -449,6 +465,8 @@ ordenes.post('/:id/estado', async (c) => {
     // La OT no cambió desde que la leímos (estado y versión): evita dobles transiciones concurrentes.
     guard(c.env.DB, 'NOT EXISTS (SELECT 1 FROM ordenes WHERE taller_id = ? AND id = ? AND estado = ? AND version = ? AND stock_aplicado = ?)', s.tallerId, id, o.estado, o.version, o.stock_aplicado),
   ];
+  // Reabrir nunca deja un comprobante vigente atrás: si se emitió uno entre la revisión y este lote, nada se aplica.
+  if (reapertura) stmts.push(guard(c.env.DB, "EXISTS (SELECT 1 FROM ventas WHERE taller_id = ? AND orden_id = ? AND estado = 'emitida')", s.tallerId, id));
 
   if (aplicar || reponer) {
     const items = await all<{ articulo_id: string | null; cantidad: number }>(c.env.DB, "SELECT articulo_id, cantidad FROM orden_items WHERE taller_id = ? AND orden_id = ? AND tipo = 'articulo'", s.tallerId, id);
@@ -497,8 +515,11 @@ ordenes.post('/:id/estado', async (c) => {
   stmts.push(
     c.env.DB.prepare(`UPDATE ordenes SET ${sets.join(', ')} WHERE taller_id = ? AND id = ?`).bind(...vals, s.tallerId, id),
     c.env.DB.prepare('INSERT INTO orden_eventos (id, taller_id, orden_id, estado_anterior, estado_nuevo, nota, usuario_id) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .bind(uid(), s.tallerId, id, o.estado, d.estado, d.nota, s.usuarioId),
+      .bind(uid(), s.tallerId, id, o.estado, d.estado, reapertura ? `Reapertura de orden entregada. Motivo: ${reapertura.motivo}` : d.nota, s.usuarioId),
   );
+  if (reapertura) {
+    stmts.push(auditar(c.env.DB, s.tallerId, s.usuarioId, 'orden', id, 'reabrir', { motivo: reapertura.motivo, desde: o.estado, hacia: d.estado, stock: aplicar ? 'descontado' : reponer ? 'repuesto' : 'sin_cambios' }));
+  }
   // Al dejar la orden lista, entregarla o cancelarla no pueden quedar cronómetros en marcha ni tareas "en proceso".
   if (['lista', 'entregada', 'cancelada'].includes(d.estado)) {
     const fin = new Date().toISOString();
@@ -511,7 +532,116 @@ ordenes.post('/:id/estado', async (c) => {
   }
   if (d.estado === 'entregada') stmts.push(c.env.DB.prepare("UPDATE turnos SET estado = 'completado' WHERE taller_id = ? AND orden_id = ? AND estado IN ('agendado','confirmado','en_taller')").bind(s.tallerId, id));
   await c.env.DB.batch(stmts);
-  return c.json({ ok: true, stock: aplicar ? 'descontado' : reponer ? 'repuesto' : 'sin_cambios' });
+  return { ok: true, stock: aplicar ? 'descontado' : reponer ? 'repuesto' : 'sin_cambios' };
+}
+
+// ───── Reabrir una orden entregada por error ─────
+// La entrega marcada por error se corrige con una acción propia: permiso `ordenes.reabrir`, motivo obligatorio, confirmación explícita y revisión previa de lo comercial.
+// Reutiliza la regla de estados de la OT (stock repuesto una sola vez, mano de obra estimada, cronómetros, historial): la orden vuelve a «En reparación» conservando cliente,
+// vehículo, trabajos, repuestos, fotografías, check-lists e historial. Nunca anula cobros, comprobantes ni movimientos financieros: si los hay, los bloquea y dice qué resolver.
+interface BloqueoReapertura {
+  codigo: string;
+  titulo: string;
+  detalle: string;
+  /** Qué tiene que hacer quien administra, en orden, antes de poder reabrir. */
+  pasos: string[];
+}
+interface AvisoReapertura {
+  codigo: string;
+  titulo: string;
+  detalle: string;
+}
+const pesosAR = (centavos: number) => `$ ${(centavos / 100).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+/** Revisa si la OT se puede reabrir y qué pasa con lo que la rodea (sólo lectura). Los importes se informan únicamente a quien ve ventas. */
+async function revisarReapertura(db: D1Database, s: Sesion, id: string) {
+  const o = await first<{ id: string; numero: number; estado: EstadoOT; stock_aplicado: number; deposito: string | null }>(
+    db,
+    'SELECT o.id, o.numero, o.estado, o.stock_aplicado, dep.nombre AS deposito FROM ordenes o LEFT JOIN depositos dep ON dep.taller_id = o.taller_id AND dep.id = o.deposito_id WHERE o.taller_id = ? AND o.id = ?',
+    s.tallerId,
+    id,
+  );
+  if (!o) return null;
+  const verDinero = tiene(s, 'ventas.ver');
+  const bloqueos: BloqueoReapertura[] = [];
+  const avisos: AvisoReapertura[] = [];
+  if (o.estado !== 'entregada') {
+    bloqueos.push({ codigo: 'no_entregada', titulo: 'La orden no está entregada', detalle: `Está en «${ESTADO_OT_LABEL[o.estado]}». Sólo se reabren las órdenes entregadas.`, pasos: [] });
+  }
+
+  const venta = await first<{ id: string; numero: number; total: number; cobrado: number; devuelto: number }>(db, "SELECT id, numero, total, cobrado, devuelto FROM ventas WHERE taller_id = ? AND orden_id = ? AND estado = 'emitida'", s.tallerId, id);
+  if (venta) {
+    const devoluciones = (await first<{ n: number }>(db, "SELECT COUNT(*) AS n FROM devoluciones WHERE taller_id = ? AND venta_id = ? AND estado = 'registrada'", s.tallerId, venta.id))?.n ?? 0;
+    const fiscal = !!(await first(db, "SELECT 1 FROM comprobantes_fiscales WHERE taller_id = ? AND venta_id = ? AND estado = 'autorizado'", s.tallerId, venta.id));
+    const pasos: string[] = [];
+    if (fiscal) pasos.push('El comprobante tiene una factura fiscal autorizada: hay que emitir la nota de crédito correspondiente.');
+    if (devoluciones) pasos.push(`Anular las devoluciones registradas del comprobante (${devoluciones}).`);
+    if (venta.cobrado > 0) pasos.push(`Anular los cobros aplicados al comprobante${verDinero ? ` (${pesosAR(venta.cobrado)})` : ''} o desaplicar el saldo a favor, desde Cobros o la cuenta corriente del cliente.`);
+    pasos.push(`Anular el comprobante interno #${venta.numero} indicando el motivo.`);
+    bloqueos.push({
+      codigo: 'comprobante_vigente',
+      titulo: `La orden tiene el comprobante interno #${venta.numero} vigente`,
+      detalle: 'Reabrir la orden devuelve los repuestos al stock y permite cambiar el trabajo, y el comprobante dejaría de coincidir con ella. Por eso el sistema no lo anula ni toca los cobros por su cuenta: resolvelo antes, en este orden, con los permisos que correspondan.',
+      pasos,
+    });
+  }
+
+  if (o.stock_aplicado) {
+    const r = await first<{ n: number; u: number }>(db, "SELECT COUNT(DISTINCT articulo_id) AS n, COALESCE(SUM(cantidad), 0) AS u FROM orden_items WHERE taller_id = ? AND orden_id = ? AND tipo = 'articulo'", s.tallerId, id);
+    if (r?.n) {
+      avisos.push({
+        codigo: 'stock',
+        titulo: 'Los repuestos vuelven al stock',
+        detalle: `Se reponen ${r.u} unidad(es) de ${r.n} artículo(s)${o.deposito ? ` al depósito «${o.deposito}»` : ''}. Al dejar la orden otra vez «Lista para entregar» se descuentan una sola vez, con el mismo depósito.`,
+      });
+    }
+  }
+  if (verDinero) {
+    const anticipos = (await first<{ v: number }>(db, "SELECT COALESCE(SUM(total - credito_aplicado - devuelto), 0) AS v FROM cobros WHERE taller_id = ? AND orden_id = ? AND tipo = 'anticipo' AND estado = 'registrado'", s.tallerId, id))?.v ?? 0;
+    if (anticipos > 0) avisos.push({ codigo: 'anticipos', titulo: 'Anticipos de la orden', detalle: `Los anticipos disponibles (${pesosAR(anticipos)}) se conservan sin cambios.` });
+    const pendientes = (await first<{ n: number }>(db, "SELECT COUNT(*) AS n FROM pago_comprobantes WHERE taller_id = ? AND orden_id = ? AND estado = 'pendiente'", s.tallerId, id))?.n ?? 0;
+    if (pendientes > 0) avisos.push({ codigo: 'comprobantes_portal', titulo: 'Comprobantes de transferencia sin verificar', detalle: `Hay ${pendientes} comprobante(s) enviados por el cliente esperando verificación: siguen pendientes.` });
+  }
+  const enlace = await first<{ activo: number }>(db, 'SELECT activo FROM seguimiento_enlaces WHERE taller_id = ? AND orden_id = ?', s.tallerId, id);
+  if (enlace?.activo) {
+    avisos.push({ codigo: 'seguimiento', titulo: 'Seguimiento del cliente', detalle: 'En su enlace el cliente verá que la orden vuelve a «En reparación». El paso «Entregado» queda en el historial: se puede ocultar desde «Seguimiento del cliente».' });
+  }
+  if (await first(db, "SELECT 1 FROM ck_registros WHERE taller_id = ? AND orden_id = ? AND tipo = 'entrega' AND estado = 'confirmado'", s.tallerId, id)) {
+    avisos.push({ codigo: 'checklist_entrega', titulo: 'Check-list de entrega', detalle: 'La entrega ya registrada (con su firma) no se modifica y queda en el historial. Cuando el vehículo se entregue de verdad, se hace una revisión nueva.' });
+  }
+  return { orden: { id: o.id, numero: o.numero, estado: o.estado }, puede: bloqueos.length === 0, bloqueos, avisos };
+}
+
+// Antes de confirmar: qué impide reabrir (si algo) y qué va a pasar con el stock, los anticipos y el seguimiento.
+ordenes.get('/:id/reapertura', requirePerm('ordenes.reabrir', 'ordenes.modificar'), async (c) => {
+  const r = await revisarReapertura(c.env.DB, c.get('sesion'), c.req.param('id'));
+  if (!r) throw notFound('Orden de trabajo');
+  return c.json(r);
+});
+
+ordenes.post('/:id/reabrir', requirePerm('ordenes.reabrir', 'ordenes.modificar'), async (c) => {
+  const s = c.get('sesion');
+  const id = c.req.param('id');
+  const d = await body(
+    c,
+    z.object({
+      motivo: z.string().trim().min(5, 'Indicá el motivo de la reapertura (al menos 5 caracteres)').max(300),
+      confirmar: z.literal(true, { errorMap: () => ({ message: 'Confirmá la reapertura' }) }),
+    }),
+  );
+  const r = await revisarReapertura(c.env.DB, s, id);
+  if (!r) throw notFound('Orden de trabajo');
+  if (!r.puede) {
+    const [primero] = r.bloqueos;
+    throw new ApiError(
+      409,
+      primero.codigo === 'no_entregada' ? 'no_entregada' : 'reapertura_bloqueada',
+      `No se puede reabrir la OT #${r.orden.numero}: ${primero.titulo}. ${primero.pasos.join(' ')}`.trim(),
+      { bloqueos: r.bloqueos },
+    );
+  }
+  const res = await cambiarEstadoOrden(c, id, 'en_reparacion', null, { motivo: d.motivo });
+  return c.json({ ...res, estado: 'en_reparacion' });
 });
 
 // ───── Check-list de ingreso ─────
