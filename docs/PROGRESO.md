@@ -1331,6 +1331,8 @@ El 21/12/2026 se agotó el límite diario de filas leídas de D1 de la cuenta y 
 
 **Pruebas:** `tests/unit/consultas-d1.test.ts` (equivalencia antes/después sobre datos aleatorios con todas las migraciones y forma del plan), `tests/unit/observabilidad.test.ts` (detección de D1 no disponible), `tests/api/vehiculos-clientes.test.ts` (búsquedas por cliente vigente/desvinculado, por patente, conteos, permisos del mecánico y aislamiento entre talleres).
 
+**Estado:** código en `main` (commit `5d25dc3`) y **desplegado** por Workers Builds el 21/12/2026 21:01 UTC (versión `d9ae6f1d`, activa); el Cron sigue registrado (cada 5 minutos). Sin migración: nada que aplicar en la D1 remota. `/api/salud` 200 y `/api/auth/me` sin sesión 401 en `taller.orvelan.com.ar`.
+
 ### Límites (incidente D1)
 1. La reducción en producción **no está medida todavía**: hay que leer la tabla Queries de D1 Insights después de un día con búsquedas reales.
 2. Quedan consultas lineales/cuadráticas chicas sin tocar a propósito (depósitos, anticipos por orden en el tablero): ver INCIDENTES §8 «Riesgos».
