@@ -17,3 +17,15 @@ describe('errores del Worker sin datos personales', () => {
     expect(limpiarMensaje('x'.repeat(1000)).length).toBeLessThanOrEqual(300);
   });
 });
+
+describe('base de datos no disponible (incidente D1 del 21/12/2026)', () => {
+  it('reconoce el límite diario agotado y las caídas de D1, pero no los errores de SQL', async () => {
+    const { baseNoDisponible } = await import('../../worker/lib/observabilidad');
+    expect(baseNoDisponible(new Error("D1_ERROR: Your account has exceeded D1's free tier daily row read limit."))).toBe(true);
+    expect(baseNoDisponible(new Error('D1_ERROR: D1 DB is overloaded. Too many requests queued.'))).toBe(true);
+    expect(baseNoDisponible(new Error('D1_ERROR: Network connection lost.'))).toBe(true);
+    expect(baseNoDisponible(new Error('D1_ERROR: UNIQUE constraint failed: clientes.email: SQLITE_CONSTRAINT'))).toBe(false);
+    expect(baseNoDisponible(new Error('D1_ERROR: near "LIMIT": syntax error: SQLITE_ERROR'))).toBe(false);
+    expect(baseNoDisponible(new Error('Credenciales inválidas'))).toBe(false);
+  });
+});

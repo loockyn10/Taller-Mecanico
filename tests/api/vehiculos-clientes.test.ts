@@ -371,3 +371,66 @@ describe('privacidad: el mecánico nunca recibe datos personales del cliente', (
     expect(solo.map((v) => v.patente)).not.toContain('AE123BC');
   });
 });
+
+// Incidente D1 del 21/12/2026: las búsquedas de vehículos por cliente y de clientes por patente pasaron a subconsultas no correlacionadas y el conteo de
+// categorías a un conteo agrupado. Estas pruebas fijan que el RESULTADO no cambió (vínculos vigentes, aislamiento, permisos y conteos).
+describe('búsquedas y conteos optimizados (mismo resultado)', () => {
+  beforeAll(async () => {
+    // Un vehículo que fue de Lucía (desvinculada) y uno del taller B con un cliente de nombre parecido.
+    T.fiesta = (await T.a.api.post('/api/vehiculos', { patente: 'AF777ZZ', clientes: [{ cliente_id: T.lucia.id, relacion: 'titular' }] })).body;
+    const v = (await vinculos(T.a.api, T.fiesta.id)).vigentes[0];
+    expect((await T.a.api.del(`/api/vehiculos/${T.fiesta.id}/clientes/${v.id}`)).status).toBe(200);
+    T.vehB = (await T.b.api.post('/api/vehiculos', { patente: 'AF888ZZ', clientes: [{ cliente_id: T.clienteB.id }] })).body;
+  });
+
+  it('vehículos por nombre de cliente: sólo vínculos vigentes y sólo del propio taller', async () => {
+    const pats = async (api: Api, q: string) => ((await api.get(`/api/vehiculos?q=${encodeURIComponent(q)}`)).body as any[]).map((v) => v.patente).sort();
+    expect(await pats(T.a.api, 'Carlos Comprador')).toEqual(['AE456CD']);
+    // Lo esperado se calcula de la base: vehículos activos del taller con un vínculo VIGENTE a una clienta llamada María.
+    const deMaria = (await consultaLocal<{ patente: string }>(
+      `SELECT v.patente FROM vehiculos v JOIN vehiculo_clientes x ON x.taller_id = v.taller_id AND x.vehiculo_id = v.id AND x.desvinculado_at IS NULL
+        WHERE v.taller_id = '${T.a.tallerId}' AND v.activo = 1 AND x.cliente_id = '${T.maria.id}' ORDER BY v.patente`,
+    )).map((r) => r.patente);
+    expect(deMaria).toEqual(expect.arrayContaining(['AE456CD', 'BB222BB']));
+    expect(await pats(T.a.api, 'María')).toEqual(deMaria);
+    expect(await pats(T.a.api, 'Lucía')).not.toContain('AF777ZZ'); // desvinculada: ya no encuentra ESE vehículo
+    expect(await pats(T.a.api, 'taller B')).toEqual([]);
+    expect(await pats(T.b.api, 'taller B')).toEqual(['AF888ZZ']);
+    expect(await pats(T.b.api, 'María')).toEqual([]);
+    expect(await pats(T.mec.api, 'María')).toEqual([]); // sin permiso de clientes no se busca por ellos
+    expect(await pats(T.mec.api, 'AE456')).toEqual(['AE456CD']); // pero sí por patente
+    // Combinada con «sin clientes»: el vehículo desvinculado aparece; los vinculados no.
+    expect(((await T.a.api.get('/api/vehiculos?sin_clientes=1&q=AF777')).body as any[]).map((v) => v.patente)).toEqual(['AF777ZZ']);
+  });
+
+  it('clientes por patente vinculada y conteo de vehículos por cliente', async () => {
+    const nombres = async (api: Api, q: string) => ((await api.get(`/api/clientes?q=${encodeURIComponent(q)}`)).body as any[]).map((c) => c.nombre).sort();
+    expect(await nombres(T.a.api, 'BB222')).toEqual(['María González', 'Pedro Pérez']);
+    expect(await nombres(T.a.api, 'AF777')).toEqual([]); // Lucía ya no tiene vínculo vigente con ese vehículo
+    expect(await nombres(T.b.api, 'AE456')).toEqual([]);
+    expect(await nombres(T.b.api, 'AF888')).toEqual(['Cliente del taller B']);
+    const lista = (await T.a.api.get('/api/clientes?limite=500')).body as any[];
+    const n = (id: string) => lista.find((c) => c.id === id)?.vehiculos;
+    const vigentes = async (id: string) => (await consultaLocal<{ n: number }>(
+      `SELECT COUNT(*) AS n FROM vehiculo_clientes x JOIN vehiculos v ON v.taller_id = x.taller_id AND v.id = x.vehiculo_id WHERE x.cliente_id = '${id}' AND x.desvinculado_at IS NULL AND v.activo = 1`,
+    ))[0].n;
+    expect(n(T.maria.id)).toBe(await vigentes(T.maria.id));
+    expect(n(T.maria.id)).toBeGreaterThanOrEqual(2);
+    expect(n(T.lucia.id)).toBe(await vigentes(T.lucia.id)); // el vínculo cerrado con AF777ZZ no cuenta
+    expect(n(T.carlos.id)).toBe(await vigentes(T.carlos.id));
+  });
+
+  it('categorías: cuenta sólo los artículos activos de cada categoría del taller', async () => {
+    const cat = (await T.a.api.post('/api/categorias-articulo', { nombre: 'Filtros (conteo)' })).body;
+    const vacia = (await T.a.api.post('/api/categorias-articulo', { nombre: 'Vacía (conteo)' })).body;
+    const a1 = (await T.a.api.post('/api/articulos', { nombre: 'Filtro conteo 1', categoria_id: cat.id, costo: 100, precio: 200 })).body;
+    await T.a.api.post('/api/articulos', { nombre: 'Filtro conteo 2', categoria_id: cat.id, costo: 100, precio: 200 });
+    await T.a.api.post('/api/articulos', { nombre: 'Filtro conteo 3', categoria_id: cat.id, costo: 100, precio: 200 });
+    await sqlLocal(`UPDATE articulos SET activo = 0 WHERE id = '${a1.id}'`);
+    await T.a.api.post('/api/articulos', { nombre: 'Sin categoría (conteo)', costo: 100, precio: 200 });
+    const cats = (await T.a.api.get('/api/categorias-articulo')).body as any[];
+    expect(cats.find((x) => x.id === cat.id)?.articulos).toBe(2);
+    expect(cats.find((x) => x.id === vacia.id)?.articulos).toBe(0);
+    expect(((await T.b.api.get('/api/categorias-articulo')).body as any[]).some((x) => x.id === cat.id)).toBe(false);
+  });
+});

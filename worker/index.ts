@@ -50,7 +50,7 @@ import { importaciones } from './modules/importaciones';
 import { aperturas } from './modules/aperturas';
 import { movpersonas } from './modules/movpersonas';
 import { mantenimientoContable, sincronizarTrasOperacion } from './lib/contab/sync';
-import { ejecutarMantenimiento, latido, limpiarMensaje, medirD1, normalizarRuta, registrarErrorWorker, type Medicion } from './lib/observabilidad';
+import { baseNoDisponible, ejecutarMantenimiento, latido, limpiarMensaje, medirD1, normalizarRuta, registrarErrorWorker, type Medicion } from './lib/observabilidad';
 import { exigirNoBloqueado, limpiarFallos, registrarFallo } from './lib/limites';
 import { igualSeguro } from './lib/crypto';
 import { z } from 'zod';
@@ -192,6 +192,13 @@ app.onError((err, c) => {
   // Se registra sin datos del usuario: método, ruta normalizada y mensaje depurado (ver lib/observabilidad.ts). Los logs del Worker no llevan el cuerpo ni las cabeceras.
   const ruta = new URL(c.req.url).pathname;
   console.error('Error no controlado', c.req.method, normalizarRuta(ruta), err instanceof Error ? err.name : typeof err, limpiarMensaje(err instanceof Error ? err.message : String(err)));
+  // Base de datos no disponible (límite diario de D1 agotado, sobrecarga, conexión cortada): 503 con un mensaje claro en vez de un 500 genérico, para que
+  // el login no parezca un problema de credenciales y los clientes esperen antes de reintentar. Queda registrado en los logs (línea anterior); no se intenta
+  // escribir en errores_worker porque la base es justamente lo que falla. Ver docs/INCIDENTES.md (21/12/2026).
+  if (baseNoDisponible(err)) {
+    c.header('Retry-After', '300');
+    return c.json({ error: { code: 'servicio_no_disponible', message: 'El servicio no está disponible temporalmente. Intentá nuevamente en unos minutos.' } }, 503);
+  }
   const tarea = registrarErrorWorker(c.env.DB, c.req.method, ruta, err, c.get('sesion')?.tallerId ?? null);
   try {
     c.executionCtx.waitUntil(tarea);

@@ -30,12 +30,16 @@ const zCliente = z.object({
 maestros.get('/clientes', requirePerm('clientes.ver'), async (c) => {
   const s = c.get('sesion');
   const { q, limite, inactivos } = query(c, z.object({ q: z.string().optional(), limite: z.coerce.number().int().min(1).max(500).default(100), inactivos: z.string().optional() }));
-  const filtroQ = q ? 'AND (c.nombre LIKE ? OR c.documento LIKE ? OR c.telefono LIKE ? OR c.email LIKE ? OR EXISTS (SELECT 1 FROM vehiculo_clientes x JOIN vehiculos v ON v.taller_id = x.taller_id AND v.id = x.vehiculo_id WHERE x.taller_id = c.taller_id AND x.cliente_id = c.id AND x.desvinculado_at IS NULL AND v.patente LIKE ?))' : '';
-  const params = q ? [like(q), like(q), like(q), like(q), like(normalizarPatente(q) || q)] : [];
+  // Rendimiento (incidente D1 del 21/12/2026, ver docs/INCIDENTES.md): la búsqueda por patente es una subconsulta NO correlacionada (se evalúa una vez por
+  // solicitud) y el conteo de vehículos fuerza el índice por cliente. Correlacionadas, D1 recorría todos los vínculos/vehículos del taller por cada cliente.
+  const filtroQ = q
+    ? `AND (c.nombre LIKE ? OR c.documento LIKE ? OR c.telefono LIKE ? OR c.email LIKE ? OR c.id IN (SELECT x.cliente_id FROM vehiculo_clientes x JOIN vehiculos v ON v.taller_id = x.taller_id AND v.id = x.vehiculo_id WHERE x.taller_id = ? AND x.desvinculado_at IS NULL AND v.patente LIKE ?))`
+    : '';
+  const params = q ? [like(q), like(q), like(q), like(q), s.tallerId, like(normalizarPatente(q) || q)] : [];
   const rows = await all(
     c.env.DB,
     `SELECT c.id, c.codigo, c.nombre, c.documento_tipo, c.documento, c.condicion_iva, c.telefono, c.email, c.localidad, c.activo,
-            (SELECT COUNT(*) FROM vehiculo_clientes x JOIN vehiculos v ON v.taller_id = x.taller_id AND v.id = x.vehiculo_id WHERE x.taller_id = c.taller_id AND x.cliente_id = c.id AND x.desvinculado_at IS NULL AND v.activo = 1) AS vehiculos,
+            (SELECT COUNT(*) FROM vehiculo_clientes x INDEXED BY idx_vehiculo_clientes_cliente JOIN vehiculos v ON v.taller_id = x.taller_id AND v.id = x.vehiculo_id WHERE x.taller_id = c.taller_id AND x.cliente_id = c.id AND x.desvinculado_at IS NULL AND v.activo = 1) AS vehiculos,
             (SELECT COALESCE(SUM(total - devuelto - cobrado), 0) FROM ventas ve WHERE ve.taller_id = c.taller_id AND ve.cliente_id = c.id AND ve.estado = 'emitida') AS saldo,
             ${credito_cliente_sql('c')} AS a_favor
        FROM clientes c
@@ -241,8 +245,13 @@ maestros.get('/vehiculos', requirePerm('vehiculos.ver'), async (c) => {
   // Vehículos del taller vinculados a un modelo del catálogo (directo o por el modelo del taller): sólo ve los suyos.
   if (cat_modelo_id) (cond.push('(v.cat_modelo_id = ? OR mo.cat_modelo_id = ?)'), params.push(cat_modelo_id, cat_modelo_id));
   if (q) {
-    cond.push(`(v.patente LIKE ? OR ma.nombre LIKE ? OR mo.nombre LIKE ?${verClientes ? ` OR ${VINCULO_VIGENTE} AND x.cliente_id IN (SELECT id FROM clientes WHERE taller_id = v.taller_id AND nombre LIKE ?))` : ''})`);
-    params.push(like(normalizarPatente(q) || q), like(q), like(q), ...(verClientes ? [like(q)] : []));
+    // Búsqueda por nombre de cliente vinculado: subconsulta NO correlacionada (una sola evaluación por solicitud). La versión anterior, correlacionada con
+    // cada vehículo, hacía que D1 recorriera todos los clientes del taller por cada vehículo (vehículos × clientes filas leídas): fue la causa del
+    // agotamiento del límite diario de D1 del 21/12/2026 (ver docs/INCIDENTES.md). Mismo resultado: vínculo vigente con un cliente cuyo nombre coincide.
+    cond.push(
+      `(v.patente LIKE ? OR ma.nombre LIKE ? OR mo.nombre LIKE ?${verClientes ? ' OR v.id IN (SELECT x.vehiculo_id FROM vehiculo_clientes x JOIN clientes cl ON cl.taller_id = x.taller_id AND cl.id = x.cliente_id WHERE x.taller_id = ? AND x.desvinculado_at IS NULL AND cl.nombre LIKE ?)' : ''})`,
+    );
+    params.push(like(normalizarPatente(q) || q), like(q), like(q), ...(verClientes ? [s.tallerId, like(q)] : []));
   }
   return c.json((await all(c.env.DB, `${selectVehiculo(verClientes)} WHERE ${cond.join(' AND ')} ORDER BY v.patente LIMIT 200`, ...params)).map((v) => limpiarDocumento(s, v)));
 });

@@ -172,8 +172,13 @@ catalogo.get('/categorias-articulo', requirePerm('catalogo.ver'), async (c) => {
   return c.json(
     await all(
       c.env.DB,
-      `SELECT ca.id, ca.nombre, ca.descripcion, (SELECT COUNT(*) FROM articulos a WHERE a.taller_id = ca.taller_id AND a.categoria_id = ca.id AND a.activo = 1) AS articulos
-         FROM categorias_articulo ca WHERE ca.taller_id = ? ORDER BY ca.nombre`,
+      // Conteo agrupado una sola vez (artículos del taller) en lugar de una subconsulta por categoría: no hay índice por categoría y cada una recorría
+      // todos los artículos del taller (categorías × artículos filas leídas).
+      `SELECT ca.id, ca.nombre, ca.descripcion, COALESCE(n.articulos, 0) AS articulos
+         FROM categorias_articulo ca
+         LEFT JOIN (SELECT categoria_id, COUNT(*) AS articulos FROM articulos WHERE taller_id = ? AND activo = 1 AND categoria_id IS NOT NULL GROUP BY categoria_id) n ON n.categoria_id = ca.id
+        WHERE ca.taller_id = ? ORDER BY ca.nombre`,
+      s.tallerId,
       s.tallerId,
     ),
   );

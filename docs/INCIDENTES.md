@@ -75,3 +75,50 @@ Se agrupan por problema en `errores_worker` (método, **ruta normalizada** —si
 ## 7. Pérdida de la cuenta de Cloudflare
 
 Es el caso que Time Travel no cubre. Requiere el **respaldo externo cifrado** (artefactos de GitHub Actions) **y** la clave privada. Procedimiento: `docs/RESPALDOS.md` §4 (crear una D1 nueva, cargar el `.sql` descifrado, configurar secretos, desplegar). **Mientras el workflow no haya corrido de verdad al menos una vez (ver el estado real en `docs/PROGRESO.md`), este caso NO está cubierto.**
+
+## 8. Incidente del 21/12/2026: límite diario de lecturas de D1 agotado
+
+**Qué pasó.** El 21/12/2026 `GET /api/auth/me` y `POST /api/auth/login` respondieron HTTP 500 y nadie pudo entrar. Cloudflare informó `D1_ERROR: Your account has exceeded D1's free tier daily row read limit` (5 millones de filas leídas por día, a nivel de **cuenta**). El propietario contrató Workers Paid y se recuperó el acceso.
+
+**Evidencia (panel de Cloudflare › D1, leída el 21/12/2026, sin pruebas de carga sobre producción):**
+- La cuenta tiene **una sola base D1**: `taller_mecanico`. Del 20/12 al 21/12: 5,91 k consultas y 6,91 M filas leídas (≈ 1.170 por consulta); 1,15 k filas escritas.
+- Últimas 24 h (Insights de D1, ordenado por filas leídas):
+
+| Consulta (módulo) | Ejecuciones | Filas leídas | Por ejecución | % del total |
+|---|---:|---:|---:|---:|
+| Búsqueda de vehículos con texto (`GET /vehiculos?q=`, `maestros.ts`) | 52 | 7,67 M | ≈ 147.500 | ≈ 96 % |
+| Listado/búsqueda de clientes (`GET /clientes`, `maestros.ts`) | 15 | 357,7 k | ≈ 23.800 | ≈ 4,5 % |
+| Depósitos (`GET /depositos`) | 40 | 32,8 k | ≈ 820 | 0,4 % |
+| Vehículos sin búsqueda | 26 | 29,9 k | ≈ 1.150 | 0,4 % |
+| Categorías de artículo (`GET /categorias-articulo`) | 9 | 27,9 k | ≈ 3.100 | 0,35 % |
+| Sesión (`requireAuth`, cada solicitud) | 699 | 3,35 k | ≈ 5 | 0,04 % |
+| Cron: latido + agenda de verificaciones contables | 274 + 264 | ≈ 1,3 k | ≈ 2–4 | 0,02 % |
+
+- Total de las 24 h: 8 M filas leídas (el día anterior ≈ 6,5 k: el salto es de ese día). Conteos del taller con más datos (consulta de solo lectura): **397 vehículos y 374 clientes → 397 × 374 = 148.478**, que coincide con las ≈ 147.500 filas por búsqueda.
+
+**Causa (confirmada con `EXPLAIN QUERY PLAN` en producción).** La búsqueda de vehículos filtraba por nombre de cliente vinculado con `x.cliente_id IN (SELECT id FROM clientes WHERE taller_id = v.taller_id AND nombre LIKE ?)`. Al estar **correlacionada** con cada vehículo (`v.taller_id`), D1 la evaluaba por cada vehículo del taller: `CORRELATED LIST SUBQUERY → SEARCH clientes USING INDEX (taller_id=?)`, es decir, **todos los clientes por cada vehículo** (costo cuadrático: vehículos × clientes). En el listado de clientes, el conteo de vehículos de cada cliente usaba en producción el índice `uq_vehiculo_clientes_vigente (taller_id=?)` (todos los vínculos del taller por cada cliente) y la búsqueda por patente recorría todos los vehículos del taller por cada cliente. Con la versión de SQLite local (3.53) el planificador elige otro camino y el costo no se ve igual: **los planes hay que verificarlos en D1**. El Cron **no** fue la causa (≈ 0,02 % de las lecturas); falló porque la cuenta ya no tenía lecturas disponibles.
+
+**Corrección (sin migración, sin índices nuevos).**
+1. `GET /vehiculos?q=`: `v.id IN (SELECT x.vehiculo_id FROM vehiculo_clientes x JOIN clientes cl … WHERE x.taller_id = ? AND x.desvinculado_at IS NULL AND cl.nombre LIKE ?)` — subconsulta **no correlacionada**: D1 la evalúa una vez por solicitud (`LIST SUBQUERY`, verificado en producción). Mismo resultado: vínculo vigente con un cliente cuyo nombre coincide; sin permiso `clientes.ver` no se busca por clientes (igual que antes).
+2. `GET /clientes?q=`: la búsqueda por patente vinculada pasa a `c.id IN (SELECT x.cliente_id … WHERE x.taller_id = ? …)` (no correlacionada) y el conteo de vehículos usa `INDEXED BY idx_vehiculo_clientes_cliente` (`taller_id=? AND cliente_id=?`, verificado en producción).
+3. `GET /categorias-articulo`: el conteo de artículos activos se hace una sola vez con `GROUP BY` (`MATERIALIZE` en el plan de producción) en vez de una subconsulta por categoría (no hay índice por categoría).
+4. Si D1 deja de estar disponible (límite agotado, sobrecarga, conexión cortada) la API responde **503 `servicio_no_disponible`** con `Retry-After: 300` y el mensaje «El servicio no está disponible temporalmente…», en lugar de un 500 genérico; el login ya no puede confundirse con un error de credenciales. Sigue quedando en los registros del Worker (`wrangler tail`). Los errores de SQL siguen siendo 500.
+
+**Mediciones antes/después.** En una copia local del respaldo del 28/10 completada con datos ficticios hasta el volumen de producción (397 vehículos, 374 clientes, 74 vínculos, 207 artículos, 15 categorías), contando `rows_read` por solicitud (`MEDIR_D1=1`); **las respuestas son idénticas byte a byte antes y después** (hash de cada respuesta):
+
+| Solicitud (taller grande, copia local) | Antes | Después | Reducción |
+|---|---:|---:|---:|
+| `/vehiculos?q=ab` | 29.913 | 2.242 | 92,5 % |
+| `/vehiculos?q=xx` (sin coincidencias) | 29.889 | 2.214 | 92,6 % |
+| `/categorias-articulo` | 3.141 | 480 | 84,7 % |
+| `/clientes?q=gar` | 686 | 625 | 8,9 % (*) |
+
+(*) En local SQLite 3.53 ya elegía el índice correcto para clientes; la mejora de clientes en producción se fundamenta en el plan de D1 (antes recorría vínculos/vehículos del taller por cada cliente; después busca por `cliente_id` y evalúa la patente una sola vez). Las filas de producción **después** del cambio todavía no están medidas: hay que leerlas en D1 Insights cuando haya búsquedas reales (ver abajo). No se declara una reducción global hasta tener al menos un día completo comparable.
+
+**Qué mirar después de un despliegue (gratis, panel de Cloudflare):**
+1. *Workers & Pages › D1 › taller_mecanico › Overview*: gráfico «Rows read» y tabla **Queries** ordenada por **Rows read**. Ninguna consulta debería superar unas pocas miles de filas por ejecución con el volumen actual; una con «Rows read/returned» de miles indica un recorrido completo o una correlación.
+2. *Workers & Pages › D1* (lista): «Rows read» del período de facturación. Referencia de eficiencia: el límite gratuito era 5 M/día para toda la cuenta.
+3. *Notifications*: crear una alerta de uso de D1 si el plan la ofrece sin costo (no se contrató nada adicional).
+4. Antes de aprobar una consulta nueva con subconsultas: `EXPLAIN QUERY PLAN` **en la consola de D1** (no lee filas) y buscar `CORRELATED LIST SUBQUERY` o `SEARCH … (taller_id=?)` dentro de una subconsulta correlacionada.
+
+**Riesgos que quedan (medidos, sin corregir a propósito por su peso actual):** `GET /depositos` (≈ 820 filas por consulta, lineal con el stock); anticipos por orden en el tablero (`pago-cliente.ts`, `JOIN … ON (co.orden_id = o.id OR co.presupuesto_id = …)`: órdenes × anticipos, ≈ 1.200 filas por consulta y 4 consultas/día) — toca cálculo financiero, se dejó igual; `GET /ordenes` del taller demo (≈ 1.100 filas en la copia local). Ninguno pasa hoy del 0,5 % del consumo, pero crecen con los datos de cada taller.

@@ -1323,3 +1323,15 @@ Pedido del primer cliente: un administrativo marcó una OT como «Entregada» po
 1. Mientras la OT está reabierta el stock repuesto figura disponible aunque las piezas ya estén instaladas en el vehículo (regla de stock existente: se repone y se vuelve a descontar al dejarla lista); si se vende ese stock antes, dejarla lista falla por falta de existencia (salvo que el taller permita stock negativo).
 2. Los turnos marcados «completado» al entregar no se reabren solos.
 3. Con comprobante vigente la reapertura exige el circuito de anulación (cobros → comprobante); no hay atajo a propósito.
+
+## 145. Incidente D1 del 21/12/2026: consumo de lecturas (2026-12-21)
+El 21/12/2026 se agotó el límite diario de filas leídas de D1 de la cuenta y el login devolvió 500. **Causa confirmada con D1 Insights y `EXPLAIN QUERY PLAN` en producción**: la búsqueda de vehículos por nombre de cliente vinculado (subconsulta correlacionada) leía todos los clientes del taller por cada vehículo: ≈ 147.500 filas por búsqueda, 7,67 M de los 8 M leídos ese día (≈ 96 %). La cuenta tiene una sola base D1 (`taller_mecanico`). El Cron no fue la causa (≈ 0,02 %). Detalle, tabla de consultas, mediciones y monitoreo en `docs/INCIDENTES.md` §8.
+
+**Cambios (sin migración):** `GET /vehiculos?q=` y la búsqueda por patente de `GET /clientes?q=` con subconsultas no correlacionadas; conteo de vehículos por cliente con `INDEXED BY idx_vehiculo_clientes_cliente`; conteo de artículos por categoría agrupado; 503 `servicio_no_disponible` con `Retry-After` cuando D1 no está disponible (en vez de un 500 genérico). Sin cambios de interfaz, permisos, aislamiento entre talleres ni datos.
+
+**Pruebas:** `tests/unit/consultas-d1.test.ts` (equivalencia antes/después sobre datos aleatorios con todas las migraciones y forma del plan), `tests/unit/observabilidad.test.ts` (detección de D1 no disponible), `tests/api/vehiculos-clientes.test.ts` (búsquedas por cliente vigente/desvinculado, por patente, conteos, permisos del mecánico y aislamiento entre talleres).
+
+### Límites (incidente D1)
+1. La reducción en producción **no está medida todavía**: hay que leer la tabla Queries de D1 Insights después de un día con búsquedas reales.
+2. Quedan consultas lineales/cuadráticas chicas sin tocar a propósito (depósitos, anticipos por orden en el tablero): ver INCIDENTES §8 «Riesgos».
+3. El planificador de D1 elige distinto que SQLite 3.53 local: un plan correcto en local no garantiza el de producción.

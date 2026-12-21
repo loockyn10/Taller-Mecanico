@@ -25,6 +25,16 @@ export function limpiarMensaje(m: string): string {
     .slice(0, 300);
 }
 
+/**
+ * ¿El error es la base de datos no disponible (y no un error de la consulta)? Límite del plan agotado ("exceeded … limit"), sobrecarga, conexión cortada o
+ * reinicio del objeto de D1. Los errores de SQL/restricciones (SQLITE_*) NO entran: esos son fallas del código o de los datos.
+ */
+export function baseNoDisponible(err: unknown): boolean {
+  const m = err instanceof Error ? `${err.message} ${(err as { cause?: unknown }).cause ?? ''}` : String(err);
+  if (/SQLITE_(ERROR|CONSTRAINT|MISMATCH|RANGE|TOOBIG)/.test(m)) return false;
+  return /D1_ERROR|D1_EXEC_ERROR|D1 DB/i.test(m) && /exceeded|limit|overloaded|unavailable|network connection lost|reset because|try again/i.test(m);
+}
+
 /** Registra un error no controlado. Nunca lanza: la observabilidad no puede producir otro error. */
 export async function registrarErrorWorker(db: D1Database, metodo: string, path: string, err: unknown, tallerId?: string | null): Promise<void> {
   try {
