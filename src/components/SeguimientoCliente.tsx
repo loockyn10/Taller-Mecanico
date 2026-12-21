@@ -8,6 +8,7 @@ import { useAuth } from '@/lib/auth';
 import { fecha, fechaHora, whatsapp } from '@/lib/format';
 import { Aviso, Boton, Cargando, Check, ErrorCaja, Insignia, Input, Tarjeta, Textarea, useConfirmar, useToast, type Tono } from '@/components/ui';
 import { MENSAJE_MAX } from '@shared/seguimiento';
+import { enlaceWhatsAppSinContacto } from '@shared/whatsapp';
 import { mensajeListoWhatsApp, mensajeOrdenWhatsApp, type PagoEnPortal } from '@shared/mensaje-ingreso';
 import { AccionesMensajeWhatsApp } from '@/components/MensajeWhatsApp';
 import { copiar } from '@/lib/portapapeles';
@@ -68,7 +69,7 @@ export function BotonWhatsAppOrden({ orden, tam, variante }: { orden: OrdenWhats
     taller: me?.taller.nombre,
     url: s?.activo ? s.url : null,
   });
-  const href = whatsapp(orden.cliente_telefono, texto) ?? `https://wa.me/?text=${encodeURIComponent(texto)}`;
+  const href = whatsapp(orden.cliente_telefono, texto) ?? enlaceWhatsAppSinContacto(texto);
   const boton = <Boton tam={tam} variante={variante} disabled={isLoading} icono={<MessageCircle className="size-4" />}>Enviar WhatsApp al cliente</Boton>;
   return isLoading ? boton : <a href={href} target="_blank" rel="noreferrer noopener">{boton}</a>;
 }

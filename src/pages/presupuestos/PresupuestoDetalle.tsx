@@ -1,16 +1,18 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { Check, ListPlus, MessageCircle, Pencil, Printer, Wallet, Wrench, X } from 'lucide-react';
+import { Check, Copy, ListPlus, MessageCircle, Pencil, Printer, Wallet, Wrench, X } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { fecha, km, money, numero, whatsapp } from '@/lib/format';
-import { Aviso, Boton, Campo, Cargando, Dato, Encabezado, ErrorCaja, Input, Modal, Select, Tarjeta, useConfirmar, useToast } from '@/components/ui';
+import { Aviso, Boton, Campo, Cargando, Check as Casilla, Dato, Encabezado, ErrorCaja, Input, Modal, Select, Tarjeta, useConfirmar, useToast } from '@/components/ui';
 import { EstadoPresupuestoBadge } from '@/components/estados';
 import { EditorItems, itemsDesdeApi } from '@/components/EditorItems';
 import { useMecanicos } from '@/components/selectores';
 import { ModalAnticipo } from '@/components/Devolucion';
 import { mensajePresupuestoWhatsApp } from '@shared/mensaje-presupuesto';
+import { LARGO_MAXIMO_ENLACE } from '@shared/whatsapp';
+import { copiar } from '@/lib/portapapeles';
 import { ESTADO_ANTICIPO_LABEL, type EstadoAnticipo } from '@shared/dominio';
 
 export function PresupuestoDetalle() {
@@ -27,6 +29,13 @@ export function PresupuestoDetalle() {
   const { data: anticipos = [] } = useQuery({ queryKey: ['anticipos', { presupuesto: id }], queryFn: () => api.get<any[]>(`/anticipos?presupuesto_id=${id}`), enabled: puede('ventas.ver') });
   const [mec, setMec] = useState('');
   const [prometida, setPrometida] = useState('');
+  // Sólo presentación (PDF y WhatsApp): no se guarda, y cada presupuesto se abre desmarcado.
+  const [conPrecios, setConPrecios] = useState(false);
+  const [verMensaje, setVerMensaje] = useState(false);
+  useEffect(() => {
+    setConPrecios(false);
+    setVerMensaje(false);
+  }, [id]);
 
   const estado = useMutation({
     mutationFn: (e: string) => api.post(`/presupuestos/${id}/estado`, { estado: e }),
@@ -72,10 +81,24 @@ export function PresupuestoDetalle() {
     ].filter(Boolean).join(' ');
     if (await confirmar(`Incorporar a la OT #${numero(p.orden_numero)}`, texto)) incorporar.mutate();
   };
-  const wa = whatsapp(p.cliente_telefono, mensajePresupuestoWhatsApp({
+  // Sin permiso para ver importes el servidor no los envía: no hay precios que mostrar ni casilla.
+  const hayImportes = p.total != null;
+  const mostrarPrecios = hayImportes && conPrecios;
+  const mensaje = mensajePresupuestoWhatsApp({
     taller: me?.taller.nombre, cliente: p.cliente, vehiculo: [p.marca, p.modelo].filter(Boolean).join(' '), patente: p.patente,
-    numero: numero(p.numero), total: p.total == null ? null : money(p.total), validez: p.valido_hasta ? fecha(p.valido_hasta) : null,
-  }));
+    numero: numero(p.numero), items: p.items, totales: p, mostrarPrecios, validez: p.valido_hasta ? fecha(p.valido_hasta) : null,
+  });
+  const enlace = whatsapp(p.cliente_telefono, mensaje);
+  // Mensaje demasiado largo para precargarlo: no se recorta, se copia y se abre la conversación vacía.
+  const largo = !!enlace && enlace.length > LARGO_MAXIMO_ENLACE;
+  const wa = largo ? whatsapp(p.cliente_telefono, '') : enlace;
+  const copiarMensaje = async () => {
+    if (await copiar(mensaje)) toast.ok('Mensaje copiado');
+    else {
+      setVerMensaje(true);
+      toast.error(new Error('No se pudo copiar solo: seleccioná el texto del mensaje y copialo a mano'));
+    }
+  };
 
   return (
     <>
@@ -86,12 +109,16 @@ export function PresupuestoDetalle() {
         subtitulo={`${p.cliente} · ${p.patente} ${[p.marca, p.modelo].filter(Boolean).join(' ')}`}
         acciones={
           <>
-            {wa && <a href={wa} target="_blank" rel="noreferrer"><Boton icono={<MessageCircle className="size-4" />}>WhatsApp</Boton></a>}
-            <Boton icono={<Printer className="size-4" />} onClick={() => window.open(`/imprimir/presupuesto/${p.id}`, '_blank')}>Imprimir / PDF</Boton>
+            {hayImportes && <Casilla checked={conPrecios} onChange={setConPrecios} label="Mostrar precios individuales" className="items-center self-center" />}
+            {wa && <a href={wa} target="_blank" rel="noreferrer" onClick={largo ? copiarMensaje : undefined}><Boton icono={<MessageCircle className="size-4" />}>WhatsApp</Boton></a>}
+            <Boton icono={<Copy className="size-4" />} onClick={copiarMensaje}>Copiar mensaje</Boton>
+            <Boton icono={<Printer className="size-4" />} onClick={() => window.open(`/imprimir/presupuesto/${p.id}${mostrarPrecios ? '?precios=1' : ''}`, '_blank')}>Imprimir / PDF</Boton>
             {p.estado === 'pendiente' && <Boton icono={<Pencil className="size-4" />} onClick={() => nav(`/presupuestos/${p.id}/editar`)}>Editar</Boton>}
           </>
         }
       />
+      {largo && <Aviso tono="ambar" className="mb-4">El mensaje es demasiado largo para precargarlo en WhatsApp sin riesgo de que se corte. Al presionar «WhatsApp» se copia completo y se abre la conversación vacía: pegalo y revisalo antes de enviar.</Aviso>}
+      {verMensaje && <pre className="mb-4 max-h-72 overflow-y-auto whitespace-pre-wrap break-words rounded-ctl border border-borde bg-white p-2.5 font-sans text-sm">{mensaje}</pre>}
       {p.vencido ? <Aviso tono="ambar" className="mb-4">El presupuesto venció el {fecha(p.valido_hasta)}. Revisá los precios antes de convertirlo.</Aviso> : null}
       {p.estado === 'convertido' && p.orden_id && (
         <Aviso tono="verde" className="mb-4">{deOrden ? 'Incorporado a la' : 'Convertido en'} <Link className="font-semibold underline" to={`/ordenes/${p.orden_id}`}>OT #{numero(p.orden_numero)}</Link>.</Aviso>

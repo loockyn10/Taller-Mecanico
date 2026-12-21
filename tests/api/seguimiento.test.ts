@@ -275,7 +275,7 @@ describe('5, 6 y 7. enlace para compartir (WhatsApp, QR e impresión)', () => {
   it('quien comparte recibe la dirección completa, lista para armar el mensaje de WhatsApp y el QR; el servidor nunca envía mensajes', async () => {
     const st = (await T.rec.api.get(`/api/ordenes/${T.ot.id}/seguimiento`)).body;
     expect(st.url).toBe(T.url);
-    const wa = `https://wa.me/?text=${encodeURIComponent(`Hola, podés consultar el estado de reparación de tu vehículo desde este enlace: ${st.url}`)}`;
+    const wa = `https://api.whatsapp.com/send?text=${encodeURIComponent(`Hola, podés consultar el estado de reparación de tu vehículo desde este enlace: ${st.url}`)}`;
     expect(wa).toContain(encodeURIComponent(T.url));
   });
 

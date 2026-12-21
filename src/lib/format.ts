@@ -69,16 +69,6 @@ export function numero(n: number, ancho = 4): string {
   return String(n).padStart(ancho, '0');
 }
 
-export function cantidad(n: number): string {
-  return Number.isInteger(n) ? String(n) : n.toLocaleString('es-AR', { maximumFractionDigits: 3 });
-}
+export { formatoCantidad as cantidad } from '@shared/totals';
 
-/** Enlace de WhatsApp (wa.me). Asume números argentinos si no tienen código de país. */
-export function whatsapp(telefono: string | null | undefined, texto: string): string | null {
-  if (!telefono) return null;
-  let d = telefono.replace(/\D/g, '');
-  if (!d) return null;
-  if (d.startsWith('0')) d = d.slice(1);
-  if (!d.startsWith('54')) d = `549${d}`;
-  return `https://wa.me/${d}?text=${encodeURIComponent(texto)}`;
-}
+export { enlaceWhatsApp as whatsapp } from '@shared/whatsapp';

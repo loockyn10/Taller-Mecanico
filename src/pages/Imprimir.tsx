@@ -3,7 +3,7 @@
 // se generan como PDF en el servidor (`ImprimirOrden`, `GET /api/ordenes/:id/pdf`).
 import { useEffect } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { useParams } from 'react-router-dom';
+import { useParams, useSearchParams } from 'react-router-dom';
 import { Printer } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
@@ -11,6 +11,7 @@ import { fecha, km, money, numero, cantidad } from '@/lib/format';
 import { Boton, Cargando, ErrorCaja } from '@/components/ui';
 import { PieOrvelan } from '@/components/Marca';
 import { CONDICION_IVA_LABEL, ESTADO_OT_LABEL, type CondicionIva, type EstadoOT } from '@shared/dominio';
+import { desglosePresupuesto, seccionesPresupuesto } from '@shared/mensaje-presupuesto';
 import { ImprimirDinero } from './ImprimirDinero';
 import { ImprimirCompras } from './ImprimirCompras';
 
@@ -23,8 +24,71 @@ export function Imprimir() {
   return tipo === 'recibo' || tipo === 'cuenta' || tipo === 'devolucion' ? <ImprimirDinero /> : <ImprimirDocumento />;
 }
 
+/**
+ * Cuerpo del presupuesto: repuestos y trabajos por separado. Sin precios individuales (lo habitual) sólo descripción, cantidad y el total final,
+ * sin subtotales ni desglose. El título de cada grupo va en su `thead` para que se repita si el grupo pasa de hoja y nunca quede solo al pie.
+ */
+function DetallePresupuesto({ d, conPrecios }: { d: any; conPrecios: boolean }) {
+  return (
+    <>
+      {seccionesPresupuesto<any>(d.items).map((s) => (
+        <table key={s.clave} className="mt-4 w-full border-collapse">
+          <thead>
+            <tr>
+              <th colSpan={conPrecios ? 5 : 2} className="pb-1 text-left text-[13px] font-bold uppercase">{s.titulo}</th>
+            </tr>
+            <tr className="border-b border-black text-left text-[11px] uppercase">
+              <th className="py-1.5">Descripción</th>
+              <th className="w-20 py-1.5 text-right">Cant.</th>
+              {conPrecios && (
+                <>
+                  <th className="w-28 py-1.5 text-right">P. unit.</th>
+                  <th className="w-14 py-1.5 text-right">Desc.</th>
+                  <th className="w-32 py-1.5 text-right">Subtotal</th>
+                </>
+              )}
+            </tr>
+          </thead>
+          <tbody>
+            {s.items.map((i: any) => (
+              <tr key={i.id} className="break-inside-avoid border-b border-slate-200 align-top">
+                <td className="py-1.5 pr-3 break-words">{i.descripcion}</td>
+                <td className="py-1.5 text-right">{cantidad(i.cantidad)}</td>
+                {conPrecios && (
+                  <>
+                    <td className="py-1.5 text-right">{money(i.precio_unitario)}</td>
+                    <td className="py-1.5 text-right">{i.desc_pct ? `${i.desc_pct}%` : ''}</td>
+                    <td className="py-1.5 text-right">{money(i.subtotal)}</td>
+                  </>
+                )}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ))}
+
+      {conPrecios ? (
+        <div className="ml-auto mt-4 w-64 break-inside-avoid space-y-1">
+          {desglosePresupuesto(d).map((f) => (
+            <div key={f.etiqueta} className="flex justify-between"><span>{f.etiqueta}</span><span>{f.importe < 0 ? `-${money(-f.importe)}` : money(f.importe)}</span></div>
+          ))}
+          <div className="flex justify-between border-t border-black pt-1 text-base font-bold"><span>Total</span><span>{money(d.total)}</span></div>
+        </div>
+      ) : (
+        d.total != null && (
+          <div className="mt-5 flex break-inside-avoid items-baseline justify-between gap-4 border-y-2 border-black py-2 text-base font-bold">
+            <span className="uppercase">Total del presupuesto</span>
+            <span className="text-lg">{money(d.total)}</span>
+          </div>
+        )
+      )}
+    </>
+  );
+}
+
 function ImprimirDocumento() {
   const { tipo = '', id } = useParams();
+  const [params] = useSearchParams();
   const { me } = useAuth();
   const { data: d, isLoading, error } = useQuery({ queryKey: ['imprimir', tipo, id], queryFn: () => api.get(`${RUTA[tipo]}${id}`), enabled: !!RUTA[tipo] });
   const { data: cfg } = useQuery({ queryKey: ['config'], queryFn: () => api.get('/taller/config') });
@@ -91,39 +155,45 @@ function ImprimirDocumento() {
         </section>
       )}
 
-      <table className="mt-3 w-full border-collapse">
-        <thead>
-          <tr className="border-b border-black text-left text-[11px] uppercase">
-            <th className="py-1.5">Descripción</th>
-            <th className="py-1.5 text-right">Cant.</th>
-            <th className="py-1.5 text-right">P. unit.</th>
-            <th className="py-1.5 text-right">Desc.</th>
-            <th className="py-1.5 text-right">Subtotal</th>
-          </tr>
-        </thead>
-        <tbody>
-          {d.items.map((i: any) => (
-            <tr key={i.id} className="border-b border-slate-200">
-              <td className="py-1.5">{i.descripcion}</td>
-              <td className="py-1.5 text-right">{cantidad(i.cantidad)}</td>
-              <td className="py-1.5 text-right">{money(i.precio_unitario)}</td>
-              <td className="py-1.5 text-right">{i.desc_pct ? `${i.desc_pct}%` : ''}</td>
-              <td className="py-1.5 text-right">{money(i.subtotal)}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+      {tipo === 'presupuesto' ? (
+        <DetallePresupuesto d={d} conPrecios={params.get('precios') === '1' && d.total != null} />
+      ) : (
+        <>
+          <table className="mt-3 w-full border-collapse">
+            <thead>
+              <tr className="border-b border-black text-left text-[11px] uppercase">
+                <th className="py-1.5">Descripción</th>
+                <th className="py-1.5 text-right">Cant.</th>
+                <th className="py-1.5 text-right">P. unit.</th>
+                <th className="py-1.5 text-right">Desc.</th>
+                <th className="py-1.5 text-right">Subtotal</th>
+              </tr>
+            </thead>
+            <tbody>
+              {d.items.map((i: any) => (
+                <tr key={i.id} className="border-b border-slate-200">
+                  <td className="py-1.5">{i.descripcion}</td>
+                  <td className="py-1.5 text-right">{cantidad(i.cantidad)}</td>
+                  <td className="py-1.5 text-right">{money(i.precio_unitario)}</td>
+                  <td className="py-1.5 text-right">{i.desc_pct ? `${i.desc_pct}%` : ''}</td>
+                  <td className="py-1.5 text-right">{money(i.subtotal)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
 
-      <div className="ml-auto mt-4 w-64 space-y-1">
-        <div className="flex justify-between"><span>Repuestos</span><span>{money(d.subtotal_articulos)}</span></div>
-        <div className="flex justify-between"><span>Mano de obra</span><span>{money(d.subtotal_servicios)}</span></div>
-        {d.descuento > 0 && <div className="flex justify-between"><span>Descuento</span><span>-{money(d.descuento)}</span></div>}
-        {d.iva > 0 && <div className="flex justify-between"><span>IVA {d.iva_pct}%</span><span>{money(d.iva)}</span></div>}
-        {d.recargo > 0 && <div className="flex justify-between"><span>Recargo {d.recargo_pct}%</span><span>{money(d.recargo)}</span></div>}
-        <div className="flex justify-between border-t border-black pt-1 text-base font-bold"><span>Total</span><span>{money(d.total)}</span></div>
-      </div>
+          <div className="ml-auto mt-4 w-64 space-y-1">
+            <div className="flex justify-between"><span>Repuestos</span><span>{money(d.subtotal_articulos)}</span></div>
+            <div className="flex justify-between"><span>Mano de obra</span><span>{money(d.subtotal_servicios)}</span></div>
+            {d.descuento > 0 && <div className="flex justify-between"><span>Descuento</span><span>-{money(d.descuento)}</span></div>}
+            {d.iva > 0 && <div className="flex justify-between"><span>IVA {d.iva_pct}%</span><span>{money(d.iva)}</span></div>}
+            {d.recargo > 0 && <div className="flex justify-between"><span>Recargo {d.recargo_pct}%</span><span>{money(d.recargo)}</span></div>}
+            <div className="flex justify-between border-t border-black pt-1 text-base font-bold"><span>Total</span><span>{money(d.total)}</span></div>
+          </div>
+        </>
+      )}
 
-      {d.observaciones && <p className="mt-4"><strong>Observaciones:</strong> {d.observaciones}</p>}
+      {d.observaciones &&<p className="mt-4"><strong>Observaciones:</strong> {d.observaciones}</p>}
       {(tipo === 'presupuesto' ? cfg.config.pie_presupuesto || cfg.config.pie_documentos : cfg.config.pie_documentos) && <p className="mt-6 border-t border-slate-300 pt-2 text-xs text-slate-600">{tipo === 'presupuesto' ? cfg.config.pie_presupuesto || cfg.config.pie_documentos : cfg.config.pie_documentos}</p>}
       {tipo === 'orden' && (
         <div className="mt-16 grid grid-cols-2 gap-10 text-center text-xs">

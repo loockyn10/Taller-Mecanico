@@ -1337,3 +1337,15 @@ El 21/12/2026 se agotó el límite diario de filas leídas de D1 de la cuenta y 
 1. La reducción en producción **no está medida todavía**: hay que leer la tabla Queries de D1 Insights después de un día con búsquedas reales.
 2. Quedan consultas lineales/cuadráticas chicas sin tocar a propósito (depósitos, anticipos por orden en el tablero): ver INCIDENTES §8 «Riesgos».
 3. El planificador de D1 elige distinto que SQLite 3.53 local: un plan correcto en local no garantiza el de producción.
+
+## 146. Presupuestos: precios individuales opcionales en PDF y WhatsApp (2026-12-21)
+**Casilla «Mostrar precios individuales»** en el detalle del presupuesto, junto a WhatsApp, «Copiar mensaje» e «Imprimir / PDF». Desmarcada por defecto y al volver a abrir; es sólo de presentación (no se guarda ni toca importes). Sin permiso para ver importes no aparece y no se muestra ningún precio.
+
+- **PDF** (`/imprimir/presupuesto/:id`, con `?precios=1` si está marcada): repuestos y trabajos separados. Sin precios: descripción, cantidad y «Total del presupuesto», sin subtotales ni desglose. Con precios: las columnas y el desglose de siempre. OT y comprobantes no cambiaron.
+- **WhatsApp**: el mensaje suma el detalle completo (🔩 repuestos, 🛠️ trabajos, con cantidades) y el total; con la casilla, importe por línea, unitario si hay varias unidades, descuentos y desglose. Las reglas de agrupado y desglose son las mismas del PDF (`shared/mensaje-presupuesto.ts`). Las líneas libres cuentan como trabajos (igual que el subtotal «Mano de obra»). No incluye observaciones.
+- **Caracteres «�»**: la causa era el redireccionamiento de `wa.me`, que reemplaza los emojis (4 bytes) por U+FFFD; tildes, ñ y «$» pasaban bien (reproducido con un número ficticio). Ahora todos los enlaces (presupuesto, OT, turnos, avisos, clientes) apuntan a `https://api.whatsapp.com/send` (`shared/whatsapp.ts`). Mismo destinatario y mismo envío manual.
+- **Mensajes muy largos** (dirección de más de 8000 caracteres): no se recortan; se copia el texto, se abre la conversación vacía y se avisa.
+
+**Pruebas:** build; 261 unitarias y 653 de API. Verificado en una instancia local aislada con Edge sin interfaz: ambos PDF A4 (uno corto y otro de 78 ítems en 4 hojas, sin renglones cortados), mensaje completo de las dos variantes, casilla conservada al generar ambos y desmarcada al reabrir, datos del presupuesto sin cambios y vista móvil sin desborde. Sin migración ni cambios de API o consultas D1.
+
+**Sin verificar:** no se envió un mensaje en un WhatsApp real (teléfono, Web o escritorio) ni se probó con sesión en producción.

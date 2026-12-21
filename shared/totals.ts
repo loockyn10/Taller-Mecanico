@@ -64,6 +64,10 @@ export function aCentavos(v: number | string): number {
   return Number.isFinite(n) ? round(n * 100) : NaN;
 }
 
+export function formatoCantidad(n: number): string {
+  return Number.isInteger(n) ? String(n) : n.toLocaleString('es-AR', { maximumFractionDigits: 3 });
+}
+
 export function formatoMoneda(centavos: number): string {
   return (centavos / 100).toLocaleString('es-AR', { style: 'currency', currency: 'ARS', minimumFractionDigits: 2 });
 }
